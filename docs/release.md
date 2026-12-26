@@ -1,0 +1,33 @@
+# Проверка сборки
+
+Обычный набор тестов работает без сети. Образцы в `tests/fixtures` — три строки на однотонном фоне, 350 × 120, по одному байту яркости на пиксель.
+
+Для проверки на вертикальном тексте использовались страницы 12–21 из [демо читалки](https://github.com/tokagemushi999/manga-viewer/tree/db5d7c8174c00db839795e3cf8b477a0d6431430/demo/pages) с первым томом **Give My Regards to Black Jack**, SHUHO SATO. [Оригинал и условия использования](https://densho810.com/free/). В репозиторий страницы не входят.
+
+Для повторного прогона укажите в `MANGA_PAGES` каталог с файлами `12.gray` … `21.gray`. Формат — 1200 × 1698, 8 бит яркости на пиксель, строки сверху вниз без заголовка.
+
+```powershell
+$env:OMP_THREAD_LIMIT = '1'
+cargo test --locked -p rusttranslate --bin rusttranslate -j 2 ocr::manga -- --ignored --nocapture
+```
+
+Тесты `translate::tests::online`, `checks::chapter` и `checks::live_overlay` обращаются к MyMemory и расходуют квоту. Последний открывает отдельное окно с фрагментом страницы 14, проверяет захват, перевод, отрисовку и паузу. Оставьте окно активным до завершения теста. Результат сохраняется в `proof.bmp` в папке с тестовыми данными.
+
+## Выпуск Windows x64
+
+1. Обновите версию в `Cargo.toml` и `Cargo.lock`. Проверьте тесты и Clippy. Отправьте проверенный commit в `main`, сверьтесь с `git ls-remote --tags origin` и отправьте новый тег `vX.Y.Z`.
+2. В GitHub Actions откройте **Windows release** для тега. Перед подписью сверьте SHA запуска, тег и `commit.txt` из артефакта `windows-candidate`. Для локальной упаковки той же ревизии запустите команды ниже. Понадобится Inno Setup 6 с русской локализацией.
+3. Подпишите установщик на машине выпуска. Создайте GitHub Release для существующего тега и приложите оба файла, `.exe` и `.exe.sig`.
+
+```powershell
+./packaging/runtime.ps1
+cargo build --locked --release -p rusttranslate --bin rusttranslate --target x86_64-pc-windows-msvc -j 2
+$target = $env:CARGO_TARGET_DIR ?? 'target'
+./packaging/package.ps1 -Binary "$target/x86_64-pc-windows-msvc/release/rusttranslate.exe"
+$version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+$file = "$PWD/dist/RustTranslate-$version-windows-x64-setup.exe"
+./packaging/sign.ps1 -Installer $file -Version $version
+gh release create "v$version" $file "$file.sig" --verify-tag --generate-notes
+```
+
+Ключ выпуска защищён Windows DPAPI и хранится в `%LOCALAPPDATA%\RustTranslate\Signing\release.dpapi`. Для подписи требуется исходный профиль Windows. В репозитории лежат открытый ключ и подпись тестовых данных. Потеря ключа потребует ручной установки версии с новым открытым ключом.
