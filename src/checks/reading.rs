@@ -207,3 +207,25 @@ fn error_note_expires_without_removing_translated_dialogue_or_resubmitting() {
     assert!(view(|v| v.note.is_empty() && v.captions.len() == 1));
     assert!(r.jobs.try_recv().is_err());
 }
+
+#[test]
+fn blank_page_is_retried_once_without_changing_pages() {
+    let mut r = Reader::new();
+    let id = r.settle(WHITE);
+    r.replies.send((id, Progress::Done(Ok(())))).unwrap();
+    assert_eq!(r.tick(WHITE), Display::Repaint);
+    let read = r.app.reading.as_mut().unwrap();
+    assert!(read.change.retry_at.is_some());
+    read.change.retry_at = Some(Instant::now());
+    assert_eq!(r.tick(WHITE), Display::Hide);
+    assert_eq!(r.tick(WHITE), Display::Show);
+    let next = r.jobs.try_recv().unwrap().unwrap();
+    assert!(next.id > id);
+    r.replies.send((next.id, Progress::Done(Ok(())))).unwrap();
+    assert_eq!(r.tick(WHITE), Display::Repaint);
+    assert!(r.app.reading.as_ref().unwrap().change.retry_at.is_none());
+    for _ in 0..12 {
+        assert_eq!(r.tick(WHITE), Display::Idle);
+    }
+    assert!(r.jobs.try_recv().is_err());
+}

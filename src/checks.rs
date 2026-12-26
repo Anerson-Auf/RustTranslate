@@ -8,6 +8,34 @@ use windows_sys::Win32::Graphics::Gdi::*;
 mod reading;
 
 #[test]
+#[ignore = "Requires wave, short, 1 and 2 BGRA captures"]
+fn reading_speed() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let mut scanner = scan::Scanner::default();
+    for (name, w, h) in [
+        ("wave", 1109, 799),
+        ("short", 1166, 795),
+        ("1", 1191, 802),
+        ("2", 1289, 791),
+    ] {
+        let bytes = std::fs::read(dir.join(format!("{name}.bgra"))).unwrap();
+        let job = Job {
+            provider: Provider::Opus,
+            id: 1,
+            frame: Frame::from_pixels(w, h, &bytes, true),
+            lang: Language::Vertical,
+            target: Target::Russian,
+        };
+        let start = Instant::now();
+        let labels = scanner.scan(&job, || true).unwrap();
+        println!("{name} {:?} {} lines", start.elapsed(), labels.len());
+        for c in &labels {
+            println!("{:?} {} {}", c.style, c.ink.x, c.text);
+        }
+    }
+}
+
+#[test]
 fn separates_dialogue_and_inverts_dark_bubbles() {
     let mut gray = vec![255; 220 * 100];
     for y in 0..100 {

@@ -274,12 +274,25 @@ fn route(lang: Language, target: Target) -> impl Iterator<Item = &'static Pack> 
     })
 }
 
+pub fn model_root() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("RUSTTRANSLATE_MODELS").map(PathBuf::from) {
+        ensure!(path.is_absolute(), "RUSTTRANSLATE_MODELS must be absolute");
+        return Ok(path);
+    }
+    let dedicated = PathBuf::from(r"D:\RustTranslate\models");
+    if dedicated.is_dir() {
+        return Ok(dedicated);
+    }
+    Ok(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA")?)
+            .join("RustTranslate")
+            .join("models"),
+    )
+}
+
 impl Pack {
     fn path(&self, file: &FileSpec) -> Result<PathBuf> {
-        let root = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA")?;
-        Ok(PathBuf::from(root)
-            .join("RustTranslate")
-            .join("models")
+        Ok(model_root()?
             .join(self.pair)
             .join(self.revision)
             .join(file.name))

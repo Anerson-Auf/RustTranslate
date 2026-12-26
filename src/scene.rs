@@ -57,8 +57,8 @@ impl Scene {
         })
     }
 
-    pub fn detect(&mut self, f: &Frame) -> Result<Vec<Area>> {
-        let scale = (896.0 / f.w.max(f.h) as f32).min(1.5);
+    pub fn detect(&mut self, f: &Frame, limit: f32) -> Result<Vec<Area>> {
+        let scale = (limit / f.w.max(f.h) as f32).min(1.5);
         let dim = |n: usize| ((n as f32 * scale / 32.).round() as usize).max(1) * 32;
         let (w, h) = (dim(f.w), dim(f.h));
         let mut data = vec![0f32; 3 * w * h];

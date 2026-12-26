@@ -21,8 +21,34 @@ pub enum Style {
 #[derive(Default)]
 pub struct Scanner {
     engine: Option<Engine>,
+    crops: VecDeque<(u64, String)>,
     scene: Option<Scene>,
     recent: VecDeque<(u64, Vec<Caption>)>,
+}
+
+fn recognize(
+    engine: &Engine,
+    frame: &Frame,
+    b: &Bubble,
+    crops: &mut VecDeque<(u64, String)>,
+) -> Result<Option<String>> {
+    let a = b.ink;
+    let smooth = engine.lang == Language::Vertical && a.h >= 60 && a.w >= 22 && a.h > a.w;
+    let crop = frame.scaled_crop(b, smooth);
+    let mut hash = DefaultHasher::new();
+    (engine.lang, crop.w, crop.h, &crop.gray).hash(&mut hash);
+    let key = hash.finish();
+    if let Some((_, text)) = crops.iter().find(|(k, _)| *k == key) {
+        return Ok(Some(text.clone()));
+    }
+    let text = engine.recognize(&crop)?;
+    if let Some(line) = &text {
+        if crops.len() == 192 {
+            crops.pop_front();
+        }
+        crops.push_back((key, line.clone()));
+    }
+    Ok(text)
 }
 
 fn valid(lang: Language, text: &str) -> bool {
@@ -39,7 +65,7 @@ impl Scanner {
 
     #[cfg(test)]
     pub fn scan(&mut self, job: &Job, active: impl Fn() -> bool) -> Result<Vec<Caption>> {
-        self.scan_with(job, active, || {})
+        self.scan_with(job, active, || {}, false)
     }
 
     pub fn scan_with(
@@ -47,6 +73,7 @@ impl Scanner {
         job: &Job,
         active: impl Fn() -> bool,
         on_miss: impl FnOnce(),
+        deep: bool,
     ) -> Result<Vec<Caption>> {
         let f = &job.frame;
         ensure!(
@@ -60,27 +87,77 @@ impl Scanner {
         let mut hash = DefaultHasher::new();
         (lang, f.w, f.h, &f.gray, &f.bgr).hash(&mut hash);
         let key = hash.finish();
+        if deep {
+            self.recent.retain(|(k, _)| *k != key);
+            self.crops.clear();
+            self.engine = None;
+        }
         if let Some((_, cached)) = self.recent.iter().find(|(k, _)| *k == key) {
             return Ok(cached.clone());
         }
         on_miss();
         let mut out = Vec::new();
         let japanese = lang.code() == "ja";
-        self.prepare()?;
-        let model = self.scene.as_mut().unwrap();
+        let bubbles = f.bubbles();
         let bands = if japanese {
             scene::bands(f)
         } else {
             Vec::new()
         };
-        let mut detected = model.detect(f)?;
+        let small = !deep
+            && lang == Language::Vertical
+            && bands.is_empty()
+            && bubbles.len() >= 4
+            && f.w.max(f.h) <= 1600
+            && f.bgr
+                .iter()
+                .step_by(53)
+                .filter(|[b, g, r]| b.abs_diff(*g).max(g.abs_diff(*r)) > 45)
+                .take(300)
+                .count()
+                < 300;
+        let mut early = vec![None; bubbles.len()];
+        let scene = &mut self.scene;
+        let mut detected = std::thread::scope(|scope| -> Result<Vec<Area>> {
+            let detect = scope.spawn(|| -> Result<Vec<Area>> {
+                use windows_sys::Win32::System::Threading::*;
+                unsafe {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                if scene.is_none() {
+                    *scene = Some(Scene::new()?);
+                }
+                let model = scene.as_mut().unwrap();
+                let areas = model.detect(f, if small { 672. } else { 896. })?;
+                if small && areas.is_empty() {
+                    model.detect(f, 896.)
+                } else {
+                    Ok(areas)
+                }
+            });
+            if self.engine.as_ref().map(|e| e.lang) != Some(lang) {
+                self.engine = Some(Engine::new(lang)?);
+            }
+            let engine = self.engine.as_ref().unwrap();
+            for (i, b) in bubbles.iter().enumerate() {
+                if detect.is_finished() || !active() {
+                    break;
+                }
+                let a = b.ink;
+                if !small || a.w > a.h * 2 || has_long_vowel(f, b) || a.w * a.h > 24000 {
+                    continue;
+                }
+                early[i] = Some(recognize(engine, f, b, &mut self.crops)?);
+            }
+            detect
+                .join()
+                .map_err(|_| anyhow::anyhow!("Detection stopped"))?
+        })?;
         if !active() {
             return Ok(out);
         }
-        if self.engine.as_ref().map(|e| e.lang) != Some(lang) {
-            self.engine = Some(Engine::new(lang)?);
-        }
         let engine = self.engine.as_ref().unwrap();
+        let model = self.scene.as_mut().unwrap();
         let mut used = Vec::new();
         let mut title = None;
         if japanese && !f.bgr.is_empty() {
@@ -157,10 +234,9 @@ impl Scanner {
                 },
             );
         }
-        let bubbles = f.bubbles();
-        let mut retries = 4;
+        let mut retries = if deep { 20 } else { 4 };
         let mut singles = 4;
-        for b in bubbles {
+        for (i, b) in bubbles.into_iter().enumerate() {
             if !active() {
                 return Ok(out);
             }
@@ -192,15 +268,17 @@ impl Scanner {
                     .iter()
                     .any(|d| a.contains_center(*d) || d.contains_center(a));
             if missed {
-                if retries == 0 || !compact_dialogue(&b) {
+                if retries == 0 || (!deep && !compact_dialogue(&b)) {
                     continue;
                 }
                 retries -= 1;
             }
-            let smooth = lang == Language::Vertical && a.h >= 60 && a.w >= 22 && a.h > a.w;
             let text = match interjection {
                 Some(text) => Some(text),
-                None => engine.recognize(&f.scaled_crop(&b, smooth))?,
+                None => match early[i].take() {
+                    Some(text) => text,
+                    None => recognize(engine, f, &b, &mut self.crops)?,
+                },
             };
             if let Some(text) = text {
                 if missed && !valid(lang, &text) {
@@ -272,7 +350,7 @@ impl Scanner {
                 },
             );
         }
-        if active() {
+        if active() && !out.is_empty() {
             if self.recent.len() == 6 {
                 self.recent.pop_front();
             }

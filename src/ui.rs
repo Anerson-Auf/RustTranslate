@@ -27,6 +27,8 @@ pub const UPDATE: usize = 13;
 pub const SETTINGS: usize = 14;
 pub const DOWNLOAD: usize = 27;
 pub const QWEN: usize = 28;
+pub const REREAD: usize = 38;
+pub const NEW_CHAPTER: usize = 39;
 pub const ACTION: u32 = WM_APP + 1;
 use crate::locale::{Provider, Settings, Target, tr};
 

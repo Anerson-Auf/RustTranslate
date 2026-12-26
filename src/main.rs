@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
+mod chapter;
 mod draw;
 mod local;
 mod locale;
+mod stamp;
 use locale::{Provider, Target, tr};
 mod ocr;
 mod qwen;
@@ -31,21 +33,26 @@ use windows_sys::{
 struct Change {
     last: Vec<u8>,
     stable: u32,
+    retry_at: Option<Instant>,
+    retried: bool,
 }
 impl Change {
     fn sample(&mut self, data: Vec<u8>) -> bool {
+        let threshold = (data.len() / 150).clamp(16, 180);
         let moving = self.last.len() != data.len()
             || self
                 .last
                 .iter()
                 .zip(&data)
                 .filter(|(a, b)| a.abs_diff(**b) > 24)
-                .take(16)
+                .take(threshold)
                 .count()
-                >= 16;
+                >= threshold;
         if moving {
             self.last = data;
             self.stable = 0;
+            self.retry_at = None;
+            self.retried = false;
         } else {
             self.stable = self.stable.saturating_add(1);
         }
@@ -57,7 +64,7 @@ struct Reading {
     area: Area,
     owner: HWND,
     change: Change,
-    submitted: Option<ring::digest::Digest>,
+    submitted: Option<crate::stamp::Stamp>,
     clear: Option<Instant>,
 }
 impl Reading {
@@ -117,6 +124,7 @@ impl App {
     }
     fn stop(&mut self, status: &str) {
         self.clear();
+        self.worker.new_chapter();
         self.picking = None;
         self.reading = None;
         edit(|v| {
@@ -275,6 +283,22 @@ impl App {
                         ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
                     }
                 }
+            }
+            REREAD if self.reading.is_some() => {
+                self.clear();
+                self.worker.reread(self.epoch);
+                edit(|v| {
+                    v.paused = false;
+                    v.status = tr("Reading again", "Повторное чтение").into()
+                });
+                unsafe {
+                    ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
+                }
+            }
+            NEW_CHAPTER => {
+                self.clear();
+                self.worker.new_chapter();
+                edit(|v| v.status = tr("Chapter memory cleared", "Память главы очищена").into());
             }
             STOP => self.stop(tr("Translation stopped", "Перевод остановлен")),
             UPDATE => self.update.start(true),
@@ -486,6 +510,15 @@ impl App {
             return Some(Display::Idle);
         }
 
+        if read.change.retry_at.is_some_and(|t| Instant::now() >= t) {
+            read.change.retry_at = None;
+            read.change.retried = true;
+            let change = std::mem::take(&mut read.change);
+            self.reset_page(change);
+            self.worker.reread(self.epoch);
+            return Some(Display::Hide);
+        }
+
         // Freeze the batch before verification. Later arrivals need their own check.
         let events: Vec<_> = self
             .worker
@@ -497,9 +530,19 @@ impl App {
         if submitting || !events.is_empty() || read.change.stable.is_multiple_of(4) {
             let current = snapshot(read.area, submitting)?;
             if !visible(read)
-                || read
-                    .submitted
-                    .is_some_and(|stamp| stamp.as_ref() != current.stamp.as_ref())
+                || read.submitted.as_ref().is_some_and(|stamp| {
+                    !view(|v| {
+                        let ink = v
+                            .captions
+                            .iter()
+                            .map(|c| c.ink)
+                            .chain(events.iter().filter_map(|e| match e {
+                                Progress::Caption(c) => Some(c.ink),
+                                _ => None,
+                            }));
+                        stamp.matches(&current.stamp, ink)
+                    })
+                })
             {
                 self.reset_page(Change::default());
                 return Some(Display::Hide);
@@ -535,11 +578,20 @@ impl App {
                     v.note.clear()
                 }
                 Progress::Done(res) => {
+                    let retry = v.captions.is_empty()
+                        && !read.change.retried
+                        && (res.is_ok() || v.settings.provider != Provider::MyMemory);
+                    if retry {
+                        read.change.retry_at = Some(Instant::now() + Duration::from_millis(550));
+                        v.note =
+                            tr("Checking the page again…", "Проверяю страницу ещё раз…").into();
+                        return;
+                    }
                     v.note = match res {
                         Err(e) => e.to_string(),
                         Ok(_) if v.captions.is_empty() => tr(
-                            "No text found. Zoom in on the page",
-                            "Текст не найден. Увеличьте масштаб страницы",
+                            "No text. Zoom in or retry with Ctrl + Alt + R",
+                            "Нет текста. Увеличьте масштаб или нажмите Ctrl + Alt + R",
                         )
                         .into(),
                         _ => String::new(),
@@ -595,7 +647,13 @@ impl App {
     fn run(&mut self) {
         unsafe {
             let main = self.win.main;
-            for (id, key) in [(SELECT, b'S'), (PAUSE, b'Z'), (STOP, b'X')] {
+            for (id, key) in [
+                (SELECT, b'S'),
+                (PAUSE, b'Z'),
+                (STOP, b'X'),
+                (REREAD, b'R'),
+                (NEW_CHAPTER, b'N'),
+            ] {
                 if RegisterHotKey(
                     main,
                     id as _,
@@ -612,7 +670,7 @@ impl App {
                     });
                 }
             }
-            SetTimer(main, 1, 145, None);
+            SetTimer(main, 1, 100, None);
             ShowWindow(main, SW_SHOW);
             SetFocus(GetDlgItem(main, SELECT as _));
             if !cfg!(debug_assertions) {

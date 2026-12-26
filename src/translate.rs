@@ -43,6 +43,8 @@ pub struct Worker {
     threads: Vec<std::thread::JoinHandle<()>>,
     pub events: mpsc::Receiver<(u64, Progress)>,
     epoch: Epoch,
+    retry: Epoch,
+    commands: Option<mpsc::Sender<Work>>,
 }
 
 struct Page {
@@ -54,6 +56,7 @@ struct Page {
 }
 
 enum Work {
+    NewChapter,
     LoadGpu(u64),
     Translate(Page),
 }
@@ -69,6 +72,8 @@ impl Worker {
             threads: Vec::new(),
             events,
             epoch: Epoch::default(),
+            retry: Epoch::default(),
+            commands: None,
         }
     }
 
@@ -79,6 +84,9 @@ impl Worker {
         let (jobs, rx) = mpsc::sync_channel::<Option<Job>>(1);
         let (tx, events) = mpsc::channel();
         let (pages, ready) = mpsc::channel();
+        let commands = Some(pages.clone());
+        let retry = Epoch::default();
+        let force = retry.clone();
         let epoch = Epoch::default();
         let current = epoch.clone();
         let errors = tx.clone();
@@ -102,7 +110,8 @@ impl Worker {
                         let _ = pages.send(Work::LoadGpu(job.id));
                     }
                 };
-                match scanner.scan_with(&job, active, warmup) {
+                let deep = force.load(Ordering::Acquire) == job.id;
+                match scanner.scan_with(&job, active, warmup, deep) {
                     Ok(captions) if active() => {
                         let _ = pages.send(Work::Translate(Page {
                             provider: job.provider,
@@ -133,6 +142,10 @@ impl Worker {
             }
             loop {
                 let page = match ready.recv_timeout(Duration::from_secs(60)) {
+                    Ok(Work::NewChapter) => {
+                        translator.reset_chapter();
+                        continue;
+                    }
                     Ok(Work::LoadGpu(id)) => {
                         let active = || current.load(Ordering::Relaxed) == id;
                         if active() && !matches!(translator.qwen, Some(Ok(_))) {
@@ -169,7 +182,18 @@ impl Worker {
             threads: vec![scan, translation],
             events,
             epoch,
+            retry,
+            commands,
         }
+    }
+
+    pub fn new_chapter(&self) {
+        if let Some(sender) = &self.commands {
+            let _ = sender.send(Work::NewChapter);
+        }
+    }
+    pub fn reread(&self, id: u64) {
+        self.retry.store(id, Ordering::Release);
     }
     pub fn cancel(&self) -> u64 {
         self.epoch.fetch_add(1, Ordering::Relaxed) + 1
@@ -192,15 +216,17 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         self.jobs.take();
+        self.commands.take();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
 }
 
-type CacheKey = (Provider, &'static str, Target, String);
+type CacheKey = crate::chapter::Key;
 
 struct Translator {
+    chapter: crate::chapter::Chapter,
     http: ureq::Agent,
     endpoint: String,
     cache: HashMap<CacheKey, String>,
@@ -284,6 +310,7 @@ impl Translator {
             .build();
         Self {
             http: config.into(),
+            chapter: Default::default(),
             endpoint: "https://api.mymemory.translated.net/get".into(),
             models: Default::default(),
             qwen: None,
@@ -292,7 +319,14 @@ impl Translator {
         }
     }
 
+    fn reset_chapter(&mut self) {
+        self.chapter = Default::default();
+        self.order.clear();
+        self.cache.clear();
+    }
+
     fn remember(&mut self, key: CacheKey, text: String) {
+        self.chapter.remember(&key, &text);
         if self.order.len() == 1024
             && let Some(oldest) = self.order.pop_front()
         {
@@ -327,7 +361,12 @@ impl Translator {
             }
             if let Some(text) = short_reply(page.lang, page.target, &c.text) {
                 emit(deliver(c, &text))
-            } else if let Some(text) = self.cache.get(&key(&c.text)) {
+            } else if let Some(text) = self
+                .cache
+                .get(&key(&c.text))
+                .map(String::as_str)
+                .or_else(|| self.chapter.lookup(&key(&c.text)))
+            {
                 emit(deliver(c, text))
             } else if !pending.contains(&c.text.as_str()) {
                 pending.push(&c.text)
@@ -349,10 +388,14 @@ impl Translator {
                     "Qwen3 failed. Check CUDA and the model files",
                     "Сбой Qwen3. Проверьте CUDA и файлы модели",
                 ))?;
+            let history = self
+                .chapter
+                .context(page.lang.code(), page.target, &pending);
             let result = runner.translate(
                 page.lang,
                 page.target,
                 &pending,
+                &history,
                 &active,
                 |original, result| {
                     if !active() {
@@ -833,8 +876,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(shown, p.captions.len());
-            t.cache.clear();
-            t.order.clear();
+            t.reset_chapter();
         }
     }
 

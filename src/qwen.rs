@@ -163,6 +163,7 @@ impl Runner {
         lang: Language,
         target: Target,
         lines: &[&str],
+        history: &str,
         active: &(impl Fn() -> bool + Sync),
         mut emit: impl FnMut(&str, Option<String>),
     ) -> Result<()> {
@@ -178,6 +179,13 @@ impl Runner {
             .chars()
             .take(360)
             .collect::<String>();
+        let context = if history.is_empty() {
+            context
+        } else {
+            format!(
+                "Previously translated in this chapter. Keep names and terminology consistent:\n{history}\nCurrent page:\n{context}"
+            )
+        };
         thread::scope(|scope| {
             for _ in 0..SLOTS.min(lines.len()) {
                 let tx = tx.clone();

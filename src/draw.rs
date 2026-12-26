@@ -358,14 +358,14 @@ fn expanded_caption_keeps_the_untranslated_neighbor_visible() {
 }
 
 pub struct Snapshot {
-    pub stamp: ring::digest::Digest,
+    pub stamp: crate::stamp::Stamp,
     pub frame: Option<Frame>,
 }
 
 impl Snapshot {
     pub fn from_pixels(w: usize, h: usize, data: &[u8], for_ocr: bool) -> Self {
         Self {
-            stamp: ring::digest::digest(&ring::digest::SHA256, data),
+            stamp: crate::stamp::Stamp::new(w, h, data),
             frame: for_ocr.then(|| Frame::from_pixels(w, h, data, true)),
         }
     }
