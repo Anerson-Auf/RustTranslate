@@ -15,7 +15,7 @@
 ## Start reading
 
 1. Open a chapter in your browser or reader. Zoom in until individual characters are clear.
-2. Choose the **source language**. Use **Japanese ↓** for vertical columns or **Japanese →** for horizontal lines. English and Korean are also supported.
+2. Choose **Detect language** to identify the source on each page. To correct a guess, select **English**, **Japanese ↓** (vertical), **Japanese →** (horizontal) or **Korean**. Your selection stays in place. In **On key**, press the shortcut again after switching.
 3. Click **Select area** and drag around the page inside one window. The panel minimizes. You can scroll and click through the overlay.
 4. In **Auto**, wait for the page to settle. In **On key**, press your translation shortcut once per page.
 5. Press **Ctrl + Alt + Z** to compare a translation with the original. Press it again to resume.
@@ -39,6 +39,8 @@ With **On key**, selecting an area only sets its bounds. Press the shortcut with
 
 ## Language settings
 
+New profiles use local source detection. Existing profiles keep their saved language. The detector chooses one language for the page, so a mixed page or a short exclamation may need a manual choice. When it detects English and your target is English, the original stays visible.
+
 **System** follows the Windows display language. Russian Windows starts in Russian. All other languages default to English. In **Settings**, choose the app language and translation language independently. Choosing an English source while translating into English switches the output to Russian. Preferences are saved in `%LOCALAPPDATA%\RustTranslate\settings.json`.
 
 <p align="center"><img src="docs/settings.png" width="462" alt="App language and translation language settings"></p>
@@ -51,7 +53,9 @@ Open **Settings → Reading** to preview Segoe UI, Comic Sans MS or Georgia. Cho
 | --- | --- |
 | **Overlay** | High-contrast captions on solid backgrounds. This is the default. |
 | **Native** | Lines follow the bubble outline. Longer dialogue gets a wider caption to keep words together. |
-| **Clean** | Nearby pixels fill in the original strokes. An outline keeps the translation legible. Detailed artwork can show traces of the original. |
+| **Clean** | Text fits the detected outline. Narrow vertical bands keep their direction. Detailed artwork can show traces of the original. |
+
+In **Clean**, long replies can span several parts. Follow the shortcut shown with the part number (usually **Ctrl + Alt + Space**) to read the next part inside the same bubble. No extra translation requests are needed. Zoom in if the original is too small to fit readable text.
 
 <p align="center"><img src="docs/reading.png" width="462" alt="Reading settings with a live font preview"></p>
 
@@ -61,7 +65,7 @@ Choose the source language on the main screen. Open **Settings → Translation e
 
 | Mode | How it works |
 | --- | --- |
-| **OPUS-MT** | Lightweight CPU translation. Download only the language packs you need. |
+| **OPUS-MT** | Lightweight CPU translation. Select a source to download just that route. With detection on, the download button covers all supported source languages. |
 | **Qwen3 4B** | Direct translation on an NVIDIA GPU. Allow at least 4 GB of free video memory. Select **Download Qwen3** once (3.28 GB). |
 | **MyMemory** | Sends recognized text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php). The anonymous [usage limit](https://mymemory.translated.net/doc/usagelimits.php) is 5,000 characters a day. Common short Japanese replies can be translated locally. |
 
@@ -75,7 +79,7 @@ The OPUS-MT models translate [Japanese](https://huggingface.co/Xenova/opus-mt-ja
 
 As you read, RustTranslate remembers up to 4,096 distinct translations, with a 4 MiB limit on text and search terms. Qwen3 uses recent dialogue and matching names or terms from earlier pages. Each request can include up to seven earlier lines alongside the current page. OPUS-MT and MyMemory reuse exact matches for the same engine and language pair. Chapter history stays on your device.
 
-Press **Ctrl + Alt + N** on the first page of a new chapter to clear the previous dialogue. Stop and exit also clear it. Pausing keeps it.
+Press **Ctrl + Alt + N** on the first page of a new chapter to clear the previous dialogue. To change this shortcut, open **Settings → Reading** and click **Key** next to **New chapter**. Choose a different key from your translation shortcut. Stop and exit also clear it. Pausing keeps it.
 
 ## Storage and privacy
 
@@ -91,7 +95,7 @@ Switching away or covering the selection with another window hides the translati
 
 ## Small bubbles and illustrated pages
 
-RustTranslate covers the original text inside light or dark bubbles. When a translation needs more space, the caption expands around the bubble, keeping words together. It may cover part of the drawing. On artwork, contrasting labels keep titles and captions legible. Parts of the original lettering can remain visible.
+RustTranslate covers the original text inside light or dark bubbles. In Native and Overlay, captions can expand around the bubble to keep words together. It may cover part of the drawing. On artwork, contrasting labels keep titles and captions legible. Parts of the original lettering can remain visible.
 
 Handwriting, tiny characters, furigana and decorative titles can be missed or misread. Try zooming in and selecting one panel with a little room around it. If there is no space for a readable translation, the original stays visible.
 
