@@ -1,0 +1,11 @@
+Tesseract OCR and tessdata_fast
+https://github.com/tesseract-ocr/tesseract
+https://github.com/tesseract-ocr/tessdata_fast
+Apache License 2.0 (Apache-2.0.txt)
+
+Windows x64 binaries distributed with Tesseract 5.2.0
+https://www.nuget.org/packages/Tesseract/5.2.0
+
+Leptonica 1.82.0
+https://github.com/DanBloomberg/leptonica
+See Leptonica.txt

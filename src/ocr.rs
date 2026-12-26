@@ -1,0 +1,171 @@
+use crate::regions::Frame;
+use anyhow::{Context, Result, ensure};
+use libloading::os::windows::{
+    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+};
+use std::ffi::{CStr, CString, c_char, c_void};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Language {
+    English,
+    Japanese,
+    Vertical,
+    Korean,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Korean => "ko",
+            _ => "ja",
+        }
+    }
+    fn model(self) -> &'static CStr {
+        match self {
+            Self::English => c"eng",
+            Self::Japanese => c"jpn",
+            Self::Vertical => c"jpn_vert",
+            Self::Korean => c"kor",
+        }
+    }
+    fn accepts(self, c: char) -> bool {
+        match self {
+            Self::English => c.is_ascii_alphabetic(),
+            Self::Korean => matches!(c,'가'..='힣'|'ㄱ'..='ㅎ'|'ㅏ'..='ㅣ'),
+            _ => matches!(c,'ぁ'..='ヿ'|'一'..='龯'),
+        }
+    }
+}
+
+type Api = *mut c_void;
+pub struct Engine {
+    _dll: Library,
+    api: Api,
+    pub lang: Language,
+    image: unsafe extern "C" fn(Api, *const u8, i32, i32, i32, i32),
+    read: unsafe extern "C" fn(Api) -> *mut c_char,
+    confidence: unsafe extern "C" fn(Api) -> i32,
+    free: unsafe extern "C" fn(*mut c_char),
+    delete: unsafe extern "C" fn(Api),
+}
+
+impl Engine {
+    pub fn new(lang: Language) -> Result<Self> {
+        let path = if cfg!(debug_assertions) || cfg!(test) {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime")
+        } else {
+            std::env::current_exe()?.with_file_name("runtime")
+        };
+        let data = CString::new(path.join("tessdata").to_string_lossy().as_bytes())?;
+        unsafe {
+            let dll = Library::load_with_flags(
+                path.join("tesseract50.dll"),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .context("Переустановите компоненты OCR и Visual C++ x64")?;
+            let create = *dll.get::<unsafe extern "C" fn() -> Api>(b"TessBaseAPICreate")?;
+            let init = *dll.get::<unsafe extern "C" fn(Api, *const c_char, *const c_char) -> i32>(
+                b"TessBaseAPIInit3",
+            )?;
+            let mode = *dll.get::<unsafe extern "C" fn(Api, i32)>(b"TessBaseAPISetPageSegMode")?;
+            let engine = Self {
+                image: *dll.get(b"TessBaseAPISetImage")?,
+                read: *dll.get(b"TessBaseAPIGetUTF8Text")?,
+                confidence: *dll.get(b"TessBaseAPIMeanTextConf")?,
+                free: *dll.get(b"TessDeleteText")?,
+                delete: *dll.get(b"TessBaseAPIDelete")?,
+                api: create(),
+                lang,
+                _dll: dll,
+            };
+            ensure!(!engine.api.is_null(), "Не удалось запустить OCR");
+            ensure!(
+                init(engine.api, data.as_ptr(), lang.model().as_ptr()) == 0,
+                "Переустановите языковые модели"
+            );
+            mode(engine.api, if lang == Language::Vertical { 5 } else { 6 });
+            Ok(engine)
+        }
+    }
+
+    pub fn recognize(&self, frame: &Frame) -> Option<String> {
+        assert_eq!(frame.gray.len(), frame.w * frame.h);
+        unsafe {
+            (self.image)(
+                self.api,
+                frame.gray.as_ptr(),
+                frame.w as _,
+                frame.h as _,
+                1,
+                frame.w as _,
+            );
+            let raw = (self.read)(self.api);
+            if raw.is_null() {
+                return None;
+            }
+            let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
+            (self.free)(raw);
+            let score = (self.confidence)(self.api);
+            let text = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(if self.lang.code() == "ja" { "" } else { " " });
+            let text = if self.lang == Language::Vertical {
+                let mut value = text
+                    .replace(":::", "…")
+                    .replace("リリ!", "!!")
+                    .replace("リ!", "!!");
+                if value.ends_with('リ') && value.chars().any(|c| matches!(c, 'ぁ'..='ん')) {
+                    value.pop();
+                    value.push('!');
+                }
+                value
+            } else {
+                text
+            };
+            let letters = text.chars().filter(|&c| self.lang.accepts(c)).count();
+            (score >= 45
+                && letters >= 2
+                && letters * 4 >= text.chars().count()
+                && text.len() <= 500)
+                .then_some(text)
+        }
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if !self.api.is_null() {
+            unsafe { (self.delete)(self.api) }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires a directory with raw 1200x1698 grayscale pages"]
+fn manga() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let engine = Engine::new(Language::Vertical).unwrap();
+    let mut total = 0;
+    for n in 12..=21 {
+        let gray = std::fs::read(dir.join(format!("{n}.gray"))).unwrap();
+        let frame = Frame {
+            w: 1200,
+            h: gray.len() / 1200,
+            gray,
+        };
+        let now = std::time::Instant::now();
+        let bubbles = frame.bubbles();
+        let mut count = 0;
+        for b in &bubbles {
+            if let Some(text) = engine.recognize(&frame.crop(b)) {
+                println!("{n} {:?} {text}", b.ink);
+                count += 1;
+            }
+        }
+        total += count;
+        println!("Page {n}: {count}/{} {:?}", bubbles.len(), now.elapsed());
+    }
+    assert!(total >= 20);
+}

@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.der binary
+*.sig binary
+*.ico binary
+*.png binary
+*.gray binary
