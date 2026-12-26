@@ -38,7 +38,9 @@
 
 [PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) run locally on the CPU. The installer includes the models. RustTranslate waits for scrolling to stop and runs OCR on one background thread. It caches the last six recognition results and up to 1,024 translations in memory.
 
-Translation needs an internet connection. [MyMemory](https://mymemory.translated.net/doc/spec.php) receives recognized text and the language pair. Screenshots stay on your computer. The free anonymous [usage limit](https://mymemory.translated.net/doc/usagelimits.php) is 5,000 characters a day.
+RustTranslate translates a small set of common Japanese replies locally. These replies and cached translations remain available when the daily quota runs out.
+
+Other lines need an internet connection. [MyMemory](https://mymemory.translated.net/doc/spec.php) receives recognized text and the language pair. Screenshots stay on your computer. RustTranslate uses the anonymous service, which has a [usage limit](https://mymemory.translated.net/doc/usagelimits.php) of 5,000 characters a day.
 
 **Pause before switching browser tabs.** The selection follows a window and fixed screen coordinates. A different tab can occupy the same window. Keep private messages and the address bar outside the selection. If you move the reader, select the area again.
 

@@ -141,6 +141,7 @@ impl Scanner {
             );
         }
         let bubbles = f.bubbles();
+        let mut retries = 4;
         for b in bubbles {
             if !active() {
                 return Ok(out);
@@ -152,14 +153,20 @@ impl Scanner {
             if lang == Language::Vertical && a.w > a.h * 2 {
                 continue;
             }
-            if !detected.is_empty()
+            let missed = !detected.is_empty()
                 && !detected
                     .iter()
-                    .any(|d| a.contains_center(*d) || d.contains_center(a))
-            {
-                continue;
+                    .any(|d| a.contains_center(*d) || d.contains_center(a));
+            if missed {
+                if retries == 0 || !compact_dialogue(&b) {
+                    continue;
+                }
+                retries -= 1;
             }
             if let Some(text) = engine.recognize(&f.crop(&b)) {
+                if missed && !valid(lang, &text) {
+                    continue;
+                }
                 let mut rect = f.panel(&b);
                 if used.iter().any(|r| rect.overlaps(*r)) {
                     rect = a
@@ -235,6 +242,42 @@ impl Scanner {
         Ok(out)
     }
 }
+fn compact_dialogue(b: &Bubble) -> bool {
+    let a = b.ink;
+    let outer = b.bounds;
+    a.w.max(a.h) <= 144
+        && outer.w.max(outer.h) <= 220
+        && a.w * 4 <= outer.w * 3
+        && a.h * 4 <= outer.h * 3
+        && a.w * a.h * 16 >= outer.w * outer.h
+        && (a.x + a.right() - outer.x - outer.right()).abs() * 3 <= outer.w
+        && (a.y + a.bottom() - outer.y - outer.bottom()).abs() * 3 <= outer.h
+}
+
+#[test]
+fn fallback_requires_a_compact_centered_region() {
+    let mut b = Bubble {
+        ink: Area {
+            x: 17,
+            y: 16,
+            w: 36,
+            h: 57,
+        },
+        bounds: Area {
+            x: 0,
+            y: 0,
+            w: 69,
+            h: 82,
+        },
+        dark: false,
+    };
+    assert!(compact_dialogue(&b));
+    b.ink.x = 1;
+    assert!(!compact_dialogue(&b));
+    b.bounds.w = 360;
+    assert!(!compact_dialogue(&b));
+}
+
 fn place(out: &mut Vec<Caption>, used: &mut Vec<Area>, c: Caption) {
     if out.len() >= 24
         || used.iter().any(|a| {

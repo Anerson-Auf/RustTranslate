@@ -120,6 +120,12 @@ impl Engine {
                     value.pop();
                     value.push('!');
                 }
+                let tail = value.trim_start_matches(['へ', 'ヘ']);
+                if value.len() - tail.len() >= "へへ".len()
+                    && tail.trim_end_matches(['…', '!', '！', '?', '？', '。']) == "え"
+                {
+                    value = format!("へへ{tail}");
+                }
                 value
             } else {
                 text

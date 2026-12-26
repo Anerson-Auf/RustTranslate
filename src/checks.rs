@@ -301,6 +301,45 @@ fn chapter() {
 }
 
 #[test]
+#[ignore = "Requires a local 1166 x 795 capture with a two-column interjection"]
+fn short_dialogue() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let data = std::fs::read(dir.join("short.bgra")).unwrap();
+    let frame = Frame::from_pixels(1166, 795, &data, true);
+    let job = Job {
+        id: 1,
+        frame,
+        lang: Language::Vertical,
+        target: Target::Russian,
+    };
+    let mut labels = scan::Scanner::default().scan(&job, || true).unwrap();
+    let original = Area {
+        x: 95,
+        y: 130,
+        w: 42,
+        h: 62,
+    };
+    for l in &labels {
+        println!("out {:?} {}", l.ink, l.text);
+    }
+    let short = labels
+        .iter_mut()
+        .find(|c| c.ink.overlaps(original))
+        .unwrap();
+    assert_eq!(short.style, scan::Style::Bubble);
+    short.text = translate::short_reply(job.lang, job.target, &short.text).unwrap();
+    assert_eq!(short.text, "Д-да…!");
+    let shown = render(
+        &dir.join("short.bmp"),
+        &data,
+        1166,
+        795,
+        std::slice::from_ref(short),
+    );
+    assert_eq!(shown, 1);
+}
+
+#[test]
 #[ignore = "Requires two local BGRA captures"]
 fn captures() {
     let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
@@ -372,44 +411,56 @@ fn render_captures() {
                 }
             }
         }
-        unsafe {
-            let dc = CreateCompatibleDC(null_mut());
-            let mut pixels = null_mut();
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: 40,
-                    biWidth: w as _,
-                    biHeight: -(h as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
+        let shown = render(&dir.join(format!("{n}.bmp")), &data, w, h, &labels);
+        println!("{n}: {shown}/{} drawn", labels.len());
+        assert!(shown >= if n == 1 { 4 } else { 6 });
+        assert_eq!(shown, labels.len());
+    }
+}
+
+fn render(
+    path: &std::path::Path,
+    data: &[u8],
+    w: usize,
+    h: usize,
+    labels: &[translate::Caption],
+) -> usize {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut pixels = null_mut();
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: 40,
+                biWidth: w as _,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
                 ..Default::default()
-            };
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
-            assert!(!bitmap.is_null());
-            let old = SelectObject(dc, bitmap);
-            let image = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), w * h * 4);
-            image.copy_from_slice(&data);
-            let shown = draw::captions(dc, &labels, w as _, h as _);
-            GdiFlush();
-            let mut bytes = Vec::new();
-            bytes.extend(b"BM");
-            bytes.extend(((54 + w * h * 4) as u32).to_le_bytes());
-            bytes.extend([0; 4]);
-            bytes.extend(54u32.to_le_bytes());
-            bytes.extend(std::slice::from_raw_parts(
-                (&info.bmiHeader as *const BITMAPINFOHEADER).cast::<u8>(),
-                40,
-            ));
-            bytes.extend_from_slice(image);
-            std::fs::write(dir.join(format!("{n}.bmp")), bytes).unwrap();
-            SelectObject(dc, old);
-            DeleteObject(bitmap);
-            DeleteDC(dc);
-            println!("{n}: {shown}/{} drawn", labels.len());
-            assert!(shown >= if n == 1 { 4 } else { 6 });
-            assert_eq!(shown, labels.len());
-        }
+            },
+            ..Default::default()
+        };
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+        assert!(!bitmap.is_null());
+        let old = SelectObject(dc, bitmap);
+        let image = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), w * h * 4);
+        image.copy_from_slice(data);
+        let shown = draw::captions(dc, labels, w as _, h as _);
+        GdiFlush();
+        let mut bytes = Vec::new();
+        bytes.extend(b"BM");
+        bytes.extend(((54 + w * h * 4) as u32).to_le_bytes());
+        bytes.extend([0; 4]);
+        bytes.extend(54u32.to_le_bytes());
+        bytes.extend(std::slice::from_raw_parts(
+            (&info.bmiHeader as *const BITMAPINFOHEADER).cast::<u8>(),
+            40,
+        ));
+        bytes.extend_from_slice(image);
+        std::fs::write(path, bytes).unwrap();
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+
+        shown
     }
 }

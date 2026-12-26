@@ -165,6 +165,39 @@ fn unpack(text: &str, count: usize) -> Option<Vec<String>> {
     }
     (result.len() == count).then_some(result)
 }
+pub(crate) fn short_reply(lang: Language, target: Target, text: &str) -> Option<String> {
+    if lang.code() != "ja" {
+        return None;
+    }
+    let stem = text.trim_end_matches(['。', '！', '!', '?', '？', '…', '.', '・']);
+    let ending = &text[stem.len()..];
+    let (en, ru) = match stem {
+        "はい" => ("Yes", "Да"),
+        "ははい" | "は、はい" | "へへえ" | "へ、へえ" => ("Y-yes", "Д-да"),
+        "うん" => ("Yeah", "Ага"),
+        "ううん" => ("No", "Нет"),
+        "えっ" | "え" if !ending.is_empty() => ("Huh", "А"),
+        "あっ" => ("Ah", "Ах"),
+        "へえ" | "へぇ" => ("Oh", "Ого"),
+        "ありがとう" => ("Thank you", "Спасибо"),
+        _ => return None,
+    };
+    let mut result = String::from(if target == Target::Russian { ru } else { en });
+    if ending.contains('…') || ending.contains("..") || ending.contains("・・") {
+        result.push('…')
+    }
+    if ending.contains(['？', '?']) {
+        result.push('?')
+    }
+    if ending.contains(['！', '!']) {
+        result.push('!')
+    }
+    if ending == "。" || ending == "." {
+        result.push('.')
+    }
+    Some(result)
+}
+
 impl Translator {
     fn new() -> Self {
         let config = ureq::Agent::config_builder()
@@ -191,7 +224,9 @@ impl Translator {
             translated
         };
         for c in &page.captions {
-            if let Some(text) = self.cache.get(&key(&c.text)) {
+            if let Some(text) = short_reply(page.lang, page.target, &c.text) {
+                emit(deliver(c, &text))
+            } else if let Some(text) = self.cache.get(&key(&c.text)) {
                 emit(deliver(c, text))
             } else if !pending.contains(&c.text.as_str()) {
                 pending.push(&c.text)
@@ -312,6 +347,20 @@ fn parse(body: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_replies_keep_punctuation_and_only_match_whole_lines() {
+        let ru = |s| short_reply(Language::Vertical, Target::Russian, s);
+        assert_eq!(ru("へへえ…!").as_deref(), Some("Д-да…!"));
+        assert_eq!(ru("はい？").as_deref(), Some("Да?"));
+        assert_eq!(ru("ありがとう。").as_deref(), Some("Спасибо."));
+        assert_eq!(ru("はい、先生！"), None);
+        assert_eq!(ru("へへへ"), None);
+        assert_eq!(short_reply(Language::Korean, Target::Russian, "はい"), None);
+        assert_eq!(
+            short_reply(Language::Japanese, Target::English, "へへえ…！").as_deref(),
+            Some("Y-yes…!")
+        );
+    }
     #[test]
     fn batches_preserve_order_and_count() {
         assert_eq!(unpack("⟦1⟧ One\n⟦2⟧ Two", 2).unwrap(), ["One", "Two"]);
