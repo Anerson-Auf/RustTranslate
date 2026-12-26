@@ -13,6 +13,22 @@ cargo test --locked -p rusttranslate --bin rusttranslate -j 2 ocr::manga -- --ig
 
 Тесты `translate::tests::online`, `checks::chapter` и `checks::live_overlay` обращаются к MyMemory и расходуют квоту. Последний открывает отдельное окно с фрагментом страницы 14, проверяет захват, перевод, отрисовку и паузу. Оставьте окно активным до завершения теста. Результат сохраняется в `proof.bmp` в папке с тестовыми данными.
 
+### Проверка подписей на рисунке
+
+Для локальной проверки нужны два кадра в папке `MANGA_PAGES`. Сохраните их как BGRA, по четыре байта на пиксель, строки сверху вниз без заголовка. Кадры и результаты остаются за пределами репозитория.
+
+| Файл | Размер | Что проверяем |
+| --- | --- | --- |
+| `1.bgra` | 1191 × 802 | Четыре узких облачка с вертикальным японским текстом |
+| `2.bgra` | 1289 × 791 | Цветная обложка, двухколоночное название и пять вертикальных полос |
+
+`checks::captures` проверяет распознавание и повторный запрос из памяти. `checks::render_captures` передаёт распознанный текст в MyMemory, рисует перевод в памяти и записывает снимки `1.bmp` и `2.bmp`. Для оценки качества перевода и положения текста просмотрите оба снимка.
+
+```powershell
+cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::captures -- --ignored --exact --nocapture
+cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::render_captures -- --ignored --exact --nocapture
+```
+
 ## Выпуск Windows x64
 
 1. Обновите версию в `Cargo.toml` и `Cargo.lock`. Проверьте тесты и Clippy. Отправьте проверенный commit в `main`, сверьтесь с `git ls-remote --tags origin` и отправьте новый тег `vX.Y.Z`.
