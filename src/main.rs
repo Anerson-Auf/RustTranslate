@@ -35,6 +35,7 @@ struct Change {
     stable: u32,
     retry_at: Option<Instant>,
     retried: bool,
+    force: bool,
 }
 impl Change {
     fn sample(&mut self, data: Vec<u8>) -> bool {
@@ -115,7 +116,18 @@ impl App {
             ShowWindow(self.win.overlay, SW_HIDE);
         }
     }
+    fn request_reread(&mut self) {
+        self.reset_page(Change {
+            force: true,
+            ..Default::default()
+        });
+        edit(|v| {
+            v.paused = false;
+            v.status = tr("Reading again", "Повторное чтение").into()
+        });
+    }
     fn toggle_pause(&mut self) {
+        self.worker.stop_gpu_load();
         self.reset_page(Change::default());
         edit(|v| {
             v.paused = !v.paused;
@@ -123,6 +135,7 @@ impl App {
         });
     }
     fn stop(&mut self, status: &str) {
+        self.worker.stop_gpu_load();
         self.clear();
         self.worker.new_chapter();
         self.picking = None;
@@ -178,6 +191,9 @@ impl App {
                 });
             }
             1..=4 | 20..=26 | QWEN => {
+                if matches!(id, 25 | 26) {
+                    self.worker.stop_gpu_load();
+                }
                 self.clear();
                 edit(|v| {
                     v.status.clear();
@@ -243,7 +259,7 @@ impl App {
                     return;
                 }
                 self.clear();
-                self.worker.prepare();
+                self.worker.prepare(s.provider);
                 self.reading = None;
                 self.picking = Some(false);
                 edit(|v| {
@@ -285,13 +301,9 @@ impl App {
                 }
             }
             REREAD if self.reading.is_some() => {
-                self.clear();
-                self.worker.reread(self.epoch);
-                edit(|v| {
-                    v.paused = false;
-                    v.status = tr("Reading again", "Повторное чтение").into()
-                });
+                self.request_reread();
                 unsafe {
+                    ShowWindow(self.win.overlay, SW_HIDE);
                     ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
                 }
             }
@@ -513,9 +525,9 @@ impl App {
         if read.change.retry_at.is_some_and(|t| Instant::now() >= t) {
             read.change.retry_at = None;
             read.change.retried = true;
+            read.change.force = true;
             let change = std::mem::take(&mut read.change);
             self.reset_page(change);
-            self.worker.reread(self.epoch);
             return Some(Display::Hide);
         }
 
@@ -555,15 +567,27 @@ impl App {
                     lang: view(|v| LANGS[v.settings.source]),
                     target: view(|v| v.settings.target),
                 };
+                if read.change.force {
+                    self.worker.reread(self.epoch);
+                }
                 if !self.worker.submit(job) {
                     return Some(Display::Idle);
                 }
+                read.change.force = false;
                 read.submitted = Some(current.stamp);
                 edit(|v| {
-                    v.note = tr(
-                        "Reading text…    Ctrl + Alt + Z to pause",
-                        "Распознаю текст…    Ctrl + Alt + Z для паузы",
-                    )
+                    v.note = if v.settings.provider == Provider::Qwen && self.worker.starting_gpu()
+                    {
+                        tr(
+                            "Loading Qwen3… You can turn the page",
+                            "Загружаю Qwen3… Можно листать дальше",
+                        )
+                    } else {
+                        tr(
+                            "Reading text…    Ctrl + Alt + Z to pause",
+                            "Распознаю текст…    Ctrl + Alt + Z для паузы",
+                        )
+                    }
                     .into()
                 });
                 return Some(Display::Show);

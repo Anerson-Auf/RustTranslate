@@ -9,7 +9,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -44,6 +44,8 @@ pub struct Worker {
     pub events: mpsc::Receiver<(u64, Progress)>,
     epoch: Epoch,
     retry: Epoch,
+    gpu: Arc<AtomicBool>,
+    starting: Arc<AtomicBool>,
     commands: Option<mpsc::Sender<Work>>,
 }
 
@@ -57,7 +59,7 @@ struct Page {
 
 enum Work {
     NewChapter,
-    LoadGpu(u64),
+    LoadGpu,
     Translate(Page),
 }
 
@@ -73,6 +75,8 @@ impl Worker {
             events,
             epoch: Epoch::default(),
             retry: Epoch::default(),
+            gpu: Arc::default(),
+            starting: Arc::default(),
             commands: None,
         }
     }
@@ -88,6 +92,10 @@ impl Worker {
         let retry = Epoch::default();
         let force = retry.clone();
         let epoch = Epoch::default();
+        let gpu = Arc::new(AtomicBool::new(false));
+        let loading = gpu.clone();
+        let starting = Arc::new(AtomicBool::new(false));
+        let busy = starting.clone();
         let current = epoch.clone();
         let errors = tx.clone();
         let scan = std::thread::spawn(move || {
@@ -107,12 +115,25 @@ impl Worker {
                 }
                 let warmup = || {
                     if job.provider == Provider::Qwen {
-                        let _ = pages.send(Work::LoadGpu(job.id));
+                        let _ = pages.send(Work::LoadGpu);
                     }
                 };
                 let deep = force.load(Ordering::Acquire) == job.id;
                 match scanner.scan_with(&job, active, warmup, deep) {
-                    Ok(captions) if active() => {
+                    Ok(mut captions) if active() => {
+                        captions.retain(|c| {
+                            let Some(text) = short_reply(job.lang, job.target, &c.text) else {
+                                return true;
+                            };
+                            let mut reply = c.clone();
+                            reply.text = text;
+                            let _ = errors.send((job.id, Progress::Caption(reply)));
+                            false
+                        });
+                        if captions.is_empty() {
+                            let _ = errors.send((job.id, Progress::Done(Ok(()))));
+                            continue;
+                        }
                         let _ = pages.send(Work::Translate(Page {
                             provider: job.provider,
                             id: job.id,
@@ -146,11 +167,13 @@ impl Worker {
                         translator.reset_chapter();
                         continue;
                     }
-                    Ok(Work::LoadGpu(id)) => {
-                        let active = || current.load(Ordering::Relaxed) == id;
-                        if active() && !matches!(translator.qwen, Some(Ok(_))) {
+                    Ok(Work::LoadGpu) => {
+                        let active = || loading.load(Ordering::Acquire);
+                        if active() && translator.qwen.is_none() {
                             translator.models = Default::default();
+                            busy.store(true, Ordering::Release);
                             let loaded = crate::qwen::Runner::start(&active);
+                            busy.store(false, Ordering::Release);
                             if active() {
                                 translator.qwen = Some(loaded);
                             }
@@ -183,6 +206,8 @@ impl Worker {
             events,
             epoch,
             retry,
+            gpu,
+            starting,
             commands,
         }
     }
@@ -195,18 +220,37 @@ impl Worker {
     pub fn reread(&self, id: u64) {
         self.retry.store(id, Ordering::Release);
     }
+    #[cfg(test)]
+    pub fn retry_epoch(&self) -> u64 {
+        self.retry.load(Ordering::Acquire)
+    }
     pub fn cancel(&self) -> u64 {
         self.epoch.fetch_add(1, Ordering::Relaxed) + 1
     }
     pub fn stopped(&self) -> bool {
         self.threads.iter().any(|t| t.is_finished())
     }
-    pub fn prepare(&self) {
+    pub fn stop_gpu_load(&self) {
+        self.gpu.store(false, Ordering::Release);
+    }
+    pub fn starting_gpu(&self) -> bool {
+        self.starting.load(Ordering::Acquire)
+    }
+    pub fn prepare(&self, provider: Provider) {
+        self.gpu
+            .store(provider == Provider::Qwen, Ordering::Release);
+        if provider == Provider::Qwen
+            && let Some(sender) = &self.commands
+        {
+            let _ = sender.send(Work::LoadGpu);
+        }
         if let Some(sender) = &self.jobs {
             let _ = sender.try_send(None);
         }
     }
     pub fn submit(&self, job: Job) -> bool {
+        self.gpu
+            .store(job.provider == Provider::Qwen, Ordering::Release);
         self.jobs
             .as_ref()
             .is_some_and(|sender| sender.try_send(Some(job)).is_ok())
@@ -214,6 +258,7 @@ impl Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.stop_gpu_load();
         self.cancel();
         self.jobs.take();
         self.commands.take();
@@ -768,6 +813,36 @@ mod tests {
             assert!(result.is_err());
             assert!(t.cache.is_empty());
         }
+    }
+
+    #[test]
+    fn chapter_reset_clears_exact_matches_and_prompt_examples() {
+        let mut t = Translator::new();
+        let key = (
+            Provider::Qwen,
+            "ja",
+            Target::Russian,
+            "美和子ちゃん".to_owned(),
+        );
+        t.remember(key.clone(), "Мивако".to_owned());
+        let context = |t: &Translator| t.chapter.context("ja", Target::Russian, &["美和子です"]);
+        assert!(context(&t).contains("Мивако"));
+        t.reset_chapter();
+        assert!(context(&t).is_empty());
+        assert!(t.chapter.lookup(&key).is_none() && t.cache.is_empty() && t.order.is_empty());
+    }
+
+    #[test]
+    fn scrolling_keeps_the_gpu_load_until_reading_stops() {
+        let (jobs, _rx) = mpsc::sync_channel(1);
+        let (_tx, events) = mpsc::channel();
+        let worker = Worker::from_channels(jobs, events);
+        worker.prepare(Provider::Qwen);
+        worker.cancel();
+        worker.cancel();
+        assert!(worker.gpu.load(Ordering::Acquire));
+        worker.stop_gpu_load();
+        assert!(!worker.gpu.load(Ordering::Acquire));
     }
 
     #[test]

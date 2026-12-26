@@ -209,6 +209,25 @@ fn error_note_expires_without_removing_translated_dialogue_or_resubmitting() {
 }
 
 #[test]
+fn manual_reread_survives_the_first_sample_and_a_busy_worker() {
+    let mut r = Reader::new();
+    let id = r.settle(WHITE);
+    r.app.request_reread();
+    r.app.worker.prepare(Provider::Opus);
+    assert_eq!(r.tick(WHITE), Display::Hide);
+    assert_eq!(r.tick(WHITE), Display::Idle);
+    assert_eq!(r.tick(WHITE), Display::Idle);
+    assert!(r.jobs.try_recv().unwrap().is_none());
+    assert_eq!(r.tick(WHITE), Display::Show);
+    let next = r.jobs.try_recv().unwrap().unwrap();
+    assert!(next.id > id);
+    assert_eq!(next.id, r.app.worker.retry_epoch());
+    r.caption(next.id, "Готово");
+    assert_eq!(r.tick(WHITE), Display::Repaint);
+    assert_eq!(view(|v| v.captions.len()), 1);
+}
+
+#[test]
 fn blank_page_is_retried_once_without_changing_pages() {
     let mut r = Reader::new();
     let id = r.settle(WHITE);
@@ -221,6 +240,7 @@ fn blank_page_is_retried_once_without_changing_pages() {
     assert_eq!(r.tick(WHITE), Display::Show);
     let next = r.jobs.try_recv().unwrap().unwrap();
     assert!(next.id > id);
+    assert_eq!(next.id, r.app.worker.retry_epoch());
     r.replies.send((next.id, Progress::Done(Ok(())))).unwrap();
     assert_eq!(r.tick(WHITE), Display::Repaint);
     assert!(r.app.reading.as_ref().unwrap().change.retry_at.is_none());
