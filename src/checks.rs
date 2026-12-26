@@ -18,6 +18,7 @@ fn separates_dialogue_and_inverts_dark_bubbles() {
         }
     }
     let frame = Frame {
+        bgr: Vec::new(),
         w: 220,
         h: 100,
         gray,
@@ -43,6 +44,51 @@ fn reversed_drag_on_negative_monitor() {
 }
 
 #[test]
+fn scene_detects_text_and_reuses_the_page_across_targets() {
+    let gray = std::fs::read("tests/fixtures/en.gray").unwrap();
+    let mut job = Job {
+        id: 1,
+        frame: Frame {
+            gray,
+            bgr: Vec::new(),
+            w: 350,
+            h: 120,
+        },
+        lang: Language::English,
+        target: Target::Russian,
+    };
+    let mut scanner = scan::Scanner::default();
+    let first = scanner.scan(&job, || true).unwrap();
+    assert!(first.iter().any(|c| c.text.contains("WAIT")));
+    job.target = Target::English;
+    let cached = scanner.scan(&job, || false).unwrap();
+    assert_eq!(cached[0].text, first[0].text);
+}
+
+#[test]
+fn finds_saturated_ribbon_without_a_speech_bubble() {
+    let mut frame = Frame {
+        w: 100,
+        h: 128,
+        gray: vec![180; 12800],
+        bgr: vec![[140, 170, 180]; 12800],
+    };
+    for row in frame.bgr.chunks_exact_mut(100).skip(8).take(112) {
+        row[40..60].fill([5, 5, 236]);
+    }
+    let bands = scene::bands(&frame);
+    assert_eq!(
+        bands,
+        vec![Area {
+            x: 40,
+            y: 8,
+            w: 20,
+            h: 112
+        }]
+    );
+}
+
+#[test]
 fn horizontal_ocr() {
     for (lang, expected) in [
         (Language::English, "WAIT"),
@@ -51,6 +97,7 @@ fn horizontal_ocr() {
     ] {
         let gray = std::fs::read(format!("tests/fixtures/{}.gray", lang.code())).unwrap();
         let frame = Frame {
+            bgr: Vec::new(),
             gray,
             w: 350,
             h: 120,
@@ -166,8 +213,8 @@ fn live_overlay() {
             println!("Status {} {}", v.status, v.note);
             for c in &v.captions {
                 println!("{:?} {}", c.rect, c.text);
-                assert!(draw::caption(dc, c));
             }
+            assert_eq!(draw::captions(dc, &v.captions, w, h), v.captions.len());
             assert!(v.captions.len() >= 2);
         });
         GdiFlush();
@@ -205,6 +252,7 @@ fn chapter() {
     for n in 12..=21 {
         let gray = std::fs::read(dir.join(format!("{n}.gray"))).unwrap();
         let frame = Frame {
+            bgr: Vec::new(),
             w: 1200,
             h: 1698,
             gray,
@@ -214,9 +262,10 @@ fn chapter() {
             id,
             frame,
             lang: Language::Vertical,
+            target: Target::Russian,
         }));
         let mut panels = Vec::new();
-        let mut count = 0;
+        let mut labels = Vec::new();
         loop {
             let (page, event) = worker.events.recv_timeout(Duration::from_secs(22)).unwrap();
             assert_eq!(page, id);
@@ -230,9 +279,7 @@ fn chapter() {
                             && c.rect.bottom() <= 1698
                     );
                     panels.push(c.rect);
-                    if draw::caption(dc, &c) {
-                        count += 1;
-                    }
+                    labels.push(c);
                 }
                 Progress::Done(res) => {
                     if let Err(e) = res {
@@ -242,6 +289,7 @@ fn chapter() {
                 }
             }
         }
+        let count = draw::captions(dc, &labels, 1200, 1698);
         rendered += count;
         println!("Page {n}: {count}/{} fit", panels.len());
     }
@@ -250,4 +298,118 @@ fn chapter() {
     }
     println!("{rendered} captions");
     assert!(rendered >= 30);
+}
+
+#[test]
+#[ignore = "Requires two local BGRA captures"]
+fn captures() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let mut scanner = scan::Scanner::default();
+    for (n, w, h) in [(1, 1191, 802), (2, 1289, 791)] {
+        let data = std::fs::read(dir.join(format!("{n}.bgra"))).unwrap();
+        let job = Job {
+            id: n,
+            frame: Frame::from_pixels(w, h, &data, true),
+            lang: Language::Vertical,
+            target: Target::Russian,
+        };
+        let now = Instant::now();
+        let list = scanner.scan(&job, || true).unwrap();
+        println!("Page {n}: {} regions {:?}", list.len(), now.elapsed());
+        println!("Color strips: {:?}", scene::bands(&job.frame));
+        if n == 1 {
+            assert!(
+                list.iter()
+                    .filter(|c| c.style == scan::Style::Bubble)
+                    .count()
+                    >= 4
+            );
+        } else {
+            assert!(list.iter().any(|c| c.style == scan::Style::Title));
+            assert!(
+                list.iter()
+                    .filter(|c| matches!(c.style, scan::Style::Band(_)))
+                    .count()
+                    >= 5
+            );
+        }
+        for c in list {
+            println!("{:?} {:?} {}", c.style, c.ink, c.text)
+        }
+        let now = Instant::now();
+        scanner.scan(&job, || true).unwrap();
+        println!("Cached {:?}", now.elapsed());
+    }
+}
+
+#[test]
+#[ignore = "Uses MyMemory on two local BGRA captures"]
+fn render_captures() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let worker = Worker::spawn();
+    for (n, w, h) in [(1, 1191, 802), (2, 1289, 791)] {
+        let data = std::fs::read(dir.join(format!("{n}.bgra"))).unwrap();
+        let id = worker.cancel();
+        let start = Instant::now();
+        assert!(worker.submit(Job {
+            id,
+            frame: Frame::from_pixels(w, h, &data, true),
+            lang: Language::Vertical,
+            target: Target::Russian
+        }));
+        let mut labels = Vec::new();
+        loop {
+            let (generation, event) = worker.events.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(id, generation);
+            match event {
+                Progress::Caption(c) => {
+                    println!("{:?} {:?} {}", start.elapsed(), c.style, c.text);
+                    labels.push(c)
+                }
+                Progress::Done(res) => {
+                    res.unwrap();
+                    break;
+                }
+            }
+        }
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let mut pixels = null_mut();
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: 40,
+                    biWidth: w as _,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            assert!(!bitmap.is_null());
+            let old = SelectObject(dc, bitmap);
+            let image = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), w * h * 4);
+            image.copy_from_slice(&data);
+            let shown = draw::captions(dc, &labels, w as _, h as _);
+            GdiFlush();
+            let mut bytes = Vec::new();
+            bytes.extend(b"BM");
+            bytes.extend(((54 + w * h * 4) as u32).to_le_bytes());
+            bytes.extend([0; 4]);
+            bytes.extend(54u32.to_le_bytes());
+            bytes.extend(std::slice::from_raw_parts(
+                (&info.bmiHeader as *const BITMAPINFOHEADER).cast::<u8>(),
+                40,
+            ));
+            bytes.extend_from_slice(image);
+            std::fs::write(dir.join(format!("{n}.bmp")), bytes).unwrap();
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            println!("{n}: {shown}/{} drawn", labels.len());
+            assert!(shown >= if n == 1 { 4 } else { 6 });
+            assert_eq!(shown, labels.len());
+        }
+    }
 }

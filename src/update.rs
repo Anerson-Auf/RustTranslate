@@ -1,4 +1,4 @@
-use crate::ui::edit;
+use crate::{locale::tr, ui::edit};
 use anyhow::{Context, Result, bail, ensure};
 use ring::{digest, signature};
 use semver::Version;
@@ -23,7 +23,10 @@ struct Release {
     signature: u64,
 }
 fn version(tag: &str) -> Result<Option<Version>> {
-    let v = Version::parse(tag.strip_prefix('v').context("Тег без версии")?)?;
+    let v = Version::parse(
+        tag.strip_prefix('v')
+            .context(tr("Missing release version", "Тег без версии"))?,
+    )?;
     Ok((v.pre.is_empty() && v.build.is_empty() && v > Version::parse(CURRENT)?).then_some(v))
 }
 fn verify(v: &Version, bytes: &[u8], sig: &[u8]) -> Result<()> {
@@ -36,11 +39,19 @@ fn verify(v: &Version, bytes: &[u8], sig: &[u8]) -> Result<()> {
     let message = format!("RustTranslate/windows-x64/{v}/{hash}");
     signature::UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, KEY)
         .verify(message.as_bytes(), sig)
-        .map_err(|_| anyhow::anyhow!("Неверная подпись обновления"))
+        .map_err(|_| {
+            anyhow::anyhow!(tr(
+                "Invalid update signature",
+                "Неверная подпись обновления"
+            ))
+        })
 }
 fn download(id: Option<u64>, limit: u64) -> Result<Vec<u8>> {
-    let exe = PathBuf::from(std::env::var_os("ProgramFiles").context("Не найден Program Files")?)
-        .join(r"GitHub CLI\gh.exe");
+    let exe = PathBuf::from(
+        std::env::var_os("ProgramFiles")
+            .context(tr("Program Files unavailable", "Не найден Program Files"))?,
+    )
+    .join(r"GitHub CLI\gh.exe");
     let mut cmd = Command::new(exe);
     cmd.env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -58,11 +69,20 @@ fn download(id: Option<u64>, limit: u64) -> Result<Vec<u8>> {
         .stderr(Stdio::null())
         .stdout(file.try_clone()?)
         .spawn()
-        .context("Установите GitHub CLI для обновлений")?;
+        .context(tr(
+            "Install GitHub CLI to check for updates",
+            "Установите GitHub CLI для обновлений",
+        ))?;
     let start = Instant::now();
     loop {
         if let Some(code) = child.try_wait()? {
-            ensure!(code.success(), "Проверьте доступ через gh auth status");
+            ensure!(
+                code.success(),
+                tr(
+                    "Check your GitHub access with gh auth status",
+                    "Проверьте доступ через gh auth status"
+                )
+            );
             break;
         }
         if file.metadata()?.len() > limit
@@ -70,7 +90,7 @@ fn download(id: Option<u64>, limit: u64) -> Result<Vec<u8>> {
         {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("Загрузка прервана")
+            bail!(tr("Download interrupted", "Загрузка прервана"))
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -79,7 +99,7 @@ fn download(id: Option<u64>, limit: u64) -> Result<Vec<u8>> {
     file.take(limit + 1).read_to_end(&mut data)?;
     ensure!(
         !data.is_empty() && data.len() as u64 <= limit,
-        "Неверный размер файла"
+        tr("Invalid file size", "Неверный размер файла")
     );
     Ok(data)
 }
@@ -98,9 +118,14 @@ fn check() -> Result<Option<Release>> {
     let data: Value = serde_json::from_slice(&download(None, 2 << 20)?)?;
     ensure!(
         data["draft"] == false && data["prerelease"] == false,
-        "Нет стабильной версии"
+        tr("No stable release", "Нет стабильной версии")
     );
-    let Some(v) = version(data["tag_name"].as_str().context("Нет версии")?)? else {
+    let Some(v) = version(
+        data["tag_name"]
+            .as_str()
+            .context(tr("Missing version", "Нет версии"))?,
+    )?
+    else {
         return Ok(None);
     };
     let find = |name: &str| {
@@ -113,8 +138,8 @@ fn check() -> Result<Option<Release>> {
     let name = format!("RustTranslate-{v}-windows-x64-setup.exe");
     Ok(Some(Release {
         version: v,
-        setup: find(&name).context("Нет установщика")?,
-        signature: find(&format!("{name}.sig")).context("Нет подписи")?,
+        setup: find(&name).context(tr("Missing installer", "Нет установщика"))?,
+        signature: find(&format!("{name}.sig")).context(tr("Missing signature", "Нет подписи"))?,
     }))
 }
 fn staging() -> Option<PathBuf> {
@@ -124,7 +149,7 @@ fn install(release: Release) -> Result<()> {
     let sig = download(Some(release.signature), 1024)?;
     let data = download(Some(release.setup), MAX)?;
     verify(&release.version, &data, &sig)?;
-    let staging = staging().context("Нет папки обновлений")?;
+    let staging = staging().context(tr("Update folder unavailable", "Нет папки обновлений"))?;
     std::fs::create_dir_all(&staging)?;
     let mut file = tempfile::Builder::new()
         .prefix("RustTranslate-")
@@ -135,13 +160,16 @@ fn install(release: Release) -> Result<()> {
     let path = file.into_temp_path();
     let dir = std::env::current_exe()?
         .parent()
-        .context("Нет папки")?
+        .context(tr("Missing folder", "Нет папки"))?
         .to_owned();
     Command::new(&path)
         .args(["/SILENT", "/NORESTART", "/RELAUNCH"])
         .arg(format!("/DIR={}", dir.display()))
         .spawn()
-        .context("Не удалось запустить установщик")?;
+        .context(tr(
+            "Could not start the installer",
+            "Не удалось запустить установщик",
+        ))?;
     std::process::exit(0)
 }
 
@@ -153,6 +181,11 @@ pub struct Updater {
     manual: bool,
 }
 impl Updater {
+    pub fn refresh_label(&self) {
+        if let Some(release) = &self.available {
+            edit(|v| v.update = format!("{} {}", tr("Install", "Установить"), release.version));
+        }
+    }
     pub fn start(&mut self, manual: bool) {
         if self.request.is_some() {
             return;
@@ -164,9 +197,9 @@ impl Updater {
         if manual {
             edit(|v| {
                 v.update = if release.is_some() {
-                    "Загрузка обновления…"
+                    tr("Downloading update…", "Загрузка обновления…")
                 } else {
-                    "Проверка…"
+                    tr("Checking…", "Проверка…")
                 }
                 .into()
             })
@@ -189,12 +222,14 @@ impl Updater {
         self.request = None;
         edit(|v| match result {
             Ok(Some(release)) => {
-                v.update = format!("Установить {}", release.version);
+                v.update = format!("{} {}", tr("Install", "Установить"), release.version);
                 self.available = Some(release);
             }
-            Ok(None) if self.manual => v.update = "Установлена последняя версия".into(),
+            Ok(None) if self.manual => {
+                v.update = tr("You’re up to date", "Установлена последняя версия").into()
+            }
             Err(e) if self.manual => {
-                v.update = "Повторить проверку".into();
+                v.update = tr("Check again", "Повторить проверку").into();
                 v.status = e.to_string()
             }
             _ => {}

@@ -9,3 +9,12 @@ https://www.nuget.org/packages/Tesseract/5.2.0
 Leptonica 1.82.0
 https://github.com/DanBloomberg/leptonica
 See Leptonica.txt
+
+PaddleOCR PP-OCRv5 mobile detector and recognizer (PaddlePaddle)
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx
+Apache License 2.0 (Apache-2.0.txt)
+
+Microsoft ONNX Runtime 1.22.1
+https://github.com/microsoft/onnxruntime
+See ONNX-LICENSE.txt and ONNX-ThirdPartyNotices.txt

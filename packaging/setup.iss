@@ -23,6 +23,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#Binary}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\runtime\*.dll"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "..\runtime\det.onnx"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "..\runtime\rec.onnx"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "..\runtime\rec.yml"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "..\runtime\ONNX-*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\runtime\tessdata\*.traineddata"; DestDir: "{app}\runtime\tessdata"; Flags: ignoreversion
 Source: "Apache-2.0.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "Leptonica.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

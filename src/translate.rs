@@ -1,5 +1,6 @@
 use crate::{
-    ocr::{Engine, Language},
+    locale::{Target, tr},
+    ocr::Language,
     regions::{Area, Frame},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +15,9 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Debug)]
 pub struct Caption {
+    pub style: crate::scan::Style,
     pub ink: Area,
     pub rect: Area,
     pub text: String,
@@ -26,6 +29,7 @@ pub struct Job {
     pub id: u64,
     pub frame: Frame,
     pub lang: Language,
+    pub target: Target,
 }
 
 pub enum Progress {
@@ -34,86 +38,83 @@ pub enum Progress {
 }
 
 pub struct Worker {
-    jobs: Option<mpsc::SyncSender<Job>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    jobs: Option<mpsc::SyncSender<Option<Job>>>,
+    threads: Vec<std::thread::JoinHandle<()>>,
     pub events: mpsc::Receiver<(u64, Progress)>,
-    pub epoch: Epoch,
+    epoch: Epoch,
+}
+
+struct Page {
+    id: u64,
+    lang: Language,
+    target: Target,
+    captions: Vec<Caption>,
 }
 
 impl Worker {
     pub fn spawn() -> Self {
-        let (jobs, rx) = mpsc::sync_channel::<Job>(1);
+        let (jobs, rx) = mpsc::sync_channel::<Option<Job>>(1);
         let (tx, events) = mpsc::channel();
+        let (pages, ready) = mpsc::channel::<Page>();
         let epoch = Epoch::default();
         let current = epoch.clone();
-        let thread = std::thread::spawn(move || {
+        let errors = tx.clone();
+        let scan = std::thread::spawn(move || {
             use windows_sys::Win32::System::Threading::*;
             unsafe {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
-            let mut translator = Translator::new();
-            let mut engine: Option<Engine> = None;
+            let mut scanner = crate::scan::Scanner::default();
             for job in rx {
+                let Some(job) = job else {
+                    let _ = scanner.prepare();
+                    continue;
+                };
                 let active = || current.load(Ordering::Relaxed) == job.id;
                 if !active() {
                     continue;
                 }
-                let result = (|| {
-                    if engine.as_ref().map(|e| e.lang) != Some(job.lang) {
-                        engine = Some(Engine::new(job.lang)?);
+                match scanner.scan(&job, active) {
+                    Ok(captions) if active() => {
+                        let _ = pages.send(Page {
+                            id: job.id,
+                            lang: job.lang,
+                            target: job.target,
+                            captions,
+                        });
                     }
-                    let engine = engine.as_ref().unwrap();
-                    let mut placed: Vec<Area> = Vec::new();
-                    for b in job.frame.bubbles() {
-                        if !active() {
-                            break;
-                        }
-                        if job.lang == Language::Vertical && b.ink.w > b.ink.h * 2 {
-                            continue;
-                        }
-                        let Some(original) = engine.recognize(&job.frame.crop(&b)) else {
-                            continue;
-                        };
-                        if !active() {
-                            break;
-                        }
-                        let mut rect = job.frame.panel(&b);
-                        if placed.iter().any(|a| a.overlaps(rect) || a.overlaps(b.ink)) {
-                            rect = b.ink
-                        }
-                        if placed.iter().any(|a| a.overlaps(rect)) {
-                            continue;
-                        }
-                        let text = match translator.lookup(job.lang, &original) {
-                            Err(e) if active() && e.is::<ureq::Error>() => {
-                                std::thread::sleep(Duration::from_millis(350));
-                                if !active() {
-                                    break;
-                                }
-                                translator.lookup(job.lang, &original)?
-                            }
-                            result => result?,
-                        };
-                        placed.push(rect);
-                        placed.push(b.ink);
-                        let _ = tx.send((
+                    Err(e) => {
+                        let _ = errors.send((
                             job.id,
-                            Progress::Caption(Caption {
-                                ink: b.ink,
-                                rect,
-                                text,
-                                dark: b.dark,
-                            }),
+                            Progress::Done(Err(e.context(tr(
+                                "OCR unavailable. Reinstall RustTranslate",
+                                "OCR недоступен. Переустановите RustTranslate",
+                            )))),
                         ));
                     }
-                    Ok(())
-                })();
-                let _ = tx.send((job.id, Progress::Done(result)));
+                    _ => {}
+                }
+            }
+        });
+        let current = epoch.clone();
+        let network = std::thread::spawn(move || {
+            let mut translator = Translator::new();
+            for page in ready {
+                let active = || current.load(Ordering::Relaxed) == page.id;
+                if !active() {
+                    continue;
+                }
+                let result = translator.translate(&page, active, |c| {
+                    let _ = tx.send((page.id, Progress::Caption(c)));
+                });
+                if active() {
+                    let _ = tx.send((page.id, Progress::Done(result)));
+                }
             }
         });
         Self {
             jobs: Some(jobs),
-            thread: Some(thread),
+            threads: vec![scan, network],
             events,
             epoch,
         }
@@ -121,17 +122,22 @@ impl Worker {
     pub fn cancel(&self) -> u64 {
         self.epoch.fetch_add(1, Ordering::Relaxed) + 1
     }
+    pub fn prepare(&self) {
+        if let Some(sender) = &self.jobs {
+            let _ = sender.try_send(None);
+        }
+    }
     pub fn submit(&self, job: Job) -> bool {
         self.jobs
             .as_ref()
-            .is_some_and(|sender| sender.try_send(job).is_ok())
+            .is_some_and(|sender| sender.try_send(Some(job)).is_ok())
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         self.jobs.take();
-        if let Some(thread) = self.thread.take() {
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
@@ -139,12 +145,30 @@ impl Drop for Worker {
 
 struct Translator {
     http: ureq::Agent,
-    cache: HashMap<(Language, String), String>,
+    cache: HashMap<(&'static str, Target, String), String>,
+}
+fn unpack(text: &str, count: usize) -> Option<Vec<String>> {
+    let mut parts = text.split('⟦');
+    if !parts.next()?.trim().is_empty() {
+        return None;
+    }
+    let mut result = Vec::new();
+    for (i, s) in parts.enumerate() {
+        let (number, line) = s.split_once('⟧')?;
+        if number.trim().parse::<usize>().ok()? != i + 1
+            || line.trim().is_empty()
+            || line.contains('⟧')
+        {
+            return None;
+        }
+        result.push(line.trim().to_owned());
+    }
+    (result.len() == count).then_some(result)
 }
 impl Translator {
     fn new() -> Self {
         let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(8)))
+            .timeout_global(Some(Duration::from_secs(6)))
             .http_status_as_error(false)
             .build();
         Self {
@@ -152,48 +176,121 @@ impl Translator {
             cache: HashMap::new(),
         }
     }
-    fn lookup(&mut self, lang: Language, original: &str) -> Result<String> {
-        let key = (lang, original.to_owned());
-        if let Some(text) = self.cache.get(&key) {
-            return Ok(text.clone());
+
+    fn translate(
+        &mut self,
+        page: &Page,
+        active: impl Fn() -> bool,
+        mut emit: impl FnMut(Caption),
+    ) -> Result<()> {
+        let key = |s: &str| (page.lang.code(), page.target, s.to_owned());
+        let mut pending = Vec::<&str>::new();
+        let deliver = |c: &Caption, text: &str| {
+            let mut translated = c.clone();
+            translated.text = text.to_owned();
+            translated
+        };
+        for c in &page.captions {
+            if let Some(text) = self.cache.get(&key(&c.text)) {
+                emit(deliver(c, text))
+            } else if !pending.contains(&c.text.as_str()) {
+                pending.push(&c.text)
+            }
         }
+        let mut start = 0;
+        while start < pending.len() && active() {
+            let mut query = String::new();
+            let mut end = start;
+            for (i, text) in pending[start..].iter().take(12).enumerate() {
+                let item = format!("⟦{}⟧ {text}\n", i + 1);
+                if query.len() + item.len() > 500 || text.contains(['⟦', '⟧']) {
+                    break;
+                }
+                query.push_str(&item);
+                end += 1;
+            }
+            end = end.max(start + 1);
+            let batch = if end - start > 1 {
+                let translated = self.request(page.lang, page.target, query.trim_end())?;
+                unpack(&translated, end - start)
+            } else {
+                None
+            };
+            for (i, original) in pending[start..end].iter().enumerate() {
+                if !active() {
+                    return Ok(());
+                }
+                let text = match &batch {
+                    Some(lines) => lines[i].clone(),
+                    None => self.request(page.lang, page.target, original)?,
+                };
+                if self.cache.len() >= 1024 {
+                    self.cache.clear()
+                }
+                self.cache.insert(key(original), text.clone());
+                if active() {
+                    for c in page.captions.iter().filter(|c| c.text == *original) {
+                        emit(deliver(c, &text));
+                    }
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
+
+    fn request(&self, lang: Language, target: Target, original: &str) -> Result<String> {
         let mut response = self
             .http
             .get("https://api.mymemory.translated.net/get")
-            .query("langpair", format!("{}|ru", lang.code()))
+            .query("langpair", format!("{}|{}", lang.code(), target.code()))
             .query("q", original)
             .call()
-            .context("Нет связи с MyMemory. Проверьте интернет")?;
+            .context(tr(
+                "MyMemory did not respond. Check your connection",
+                "Нет связи с MyMemory. Проверьте интернет",
+            ))?;
         if response.status() == 429 {
-            bail!("Лимит MyMemory исчерпан. Попробуйте завтра")
+            bail!(tr(
+                "Daily limit reached. Try again tomorrow",
+                "Лимит MyMemory исчерпан. Попробуйте завтра"
+            ))
         }
         ensure!(
             response.status().is_success(),
-            "MyMemory недоступен. Повторите позже"
+            tr(
+                "MyMemory is unavailable. Try again later",
+                "MyMemory недоступен. Повторите позже"
+            )
         );
         let body = response
             .body_mut()
             .with_config()
             .limit(256 * 1024)
             .read_to_vec()
-            .context("Не удалось получить перевод")?;
-        let text = parse(&body)?;
-        if self.cache.len() >= 1024 {
-            self.cache.clear()
-        }
-        self.cache.insert(key, text.clone());
-        Ok(text)
+            .context(tr(
+                "Could not read the translation",
+                "Не удалось получить перевод",
+            ))?;
+        parse(&body)
     }
 }
 
 fn parse(body: &[u8]) -> Result<String> {
-    let data: Value = serde_json::from_slice(body).context("Неверный ответ MyMemory")?;
+    let data: Value = serde_json::from_slice(body)
+        .context(tr("Invalid MyMemory response", "Неверный ответ MyMemory"))?;
     if data["quotaFinished"] == true || data["responseStatus"] == 429 {
-        bail!("Лимит MyMemory исчерпан. Попробуйте завтра")
+        bail!(tr(
+            "Daily limit reached. Try again tomorrow",
+            "Лимит MyMemory исчерпан. Попробуйте завтра"
+        ))
     }
     ensure!(
         data["responseStatus"] == 200,
-        "MyMemory не смог перевести реплику"
+        tr(
+            "MyMemory could not translate this line",
+            "MyMemory не смог перевести реплику"
+        )
     );
     let text = data["responseData"]["translatedText"]
         .as_str()
@@ -201,7 +298,10 @@ fn parse(body: &[u8]) -> Result<String> {
         .trim();
     ensure!(
         !text.is_empty() && text.len() <= 2048 && !text.contains('\0'),
-        "Не удалось прочитать перевод"
+        tr(
+            "Unable to read the translation",
+            "Не удалось прочитать перевод"
+        )
     );
     Ok(text
         .replace("&#39;", "'")
@@ -213,6 +313,14 @@ fn parse(body: &[u8]) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn batches_preserve_order_and_count() {
+        assert_eq!(unpack("⟦1⟧ One\n⟦2⟧ Two", 2).unwrap(), ["One", "Two"]);
+        for malformed in ["⟦2⟧ B ⟦1⟧ A", "⟦1⟧ A", "⟦1⟧  ⟦2⟧ B", "⟦1⟧ A ⟦1⟧ B"]
+        {
+            assert!(unpack(malformed, 2).is_none());
+        }
+    }
+    #[test]
     fn rejects_quota_and_empty_response() {
         assert!(parse(br#"{"responseStatus":200,"quotaFinished":true}"#).is_err());
         assert!(parse(br#"{"responseStatus":200,"responseData":{}}"#).is_err());
@@ -221,17 +329,15 @@ mod tests {
     #[test]
     #[ignore = "Uses MyMemory"]
     fn online() {
-        let mut translator = Translator::new();
+        let translator = Translator::new();
         for (lang, text) in [
             (Language::English, "Wait for me!"),
             (Language::Japanese, "初めまして！"),
             (Language::Korean, "안녕하세요"),
         ] {
-            let translation = translator.lookup(lang, text).unwrap();
+            let translation = translator.request(lang, Target::Russian, text).unwrap();
             println!("{translation}");
             assert!(translation.chars().any(|c| matches!(c, 'А'..='я')));
-            assert_eq!(translator.lookup(lang, text).unwrap(), translation);
         }
-        assert_eq!(translator.cache.len(), 3);
     }
 }

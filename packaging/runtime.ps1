@@ -24,3 +24,17 @@ try {
 foreach ($model in $models.Keys) {
     Get-VerifiedFile "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$revision/$model.traineddata" "$Destination\tessdata\$model.traineddata" $models[$model]
 }
+$det = 'https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d'
+$rec = 'https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622'
+Get-VerifiedFile "$det/inference.onnx" "$Destination\det.onnx" 'A431985659DC921974177A95ADCFBB90FD9E51989A5E04D70D0B75F597B6E61D'
+Get-VerifiedFile "$rec/inference.onnx" "$Destination\rec.onnx" 'DA72DC72CA4DC220DF0DFDE68C1DEDC31C58D3E76A25871122E5056227D50092'
+Get-VerifiedFile "$rec/inference.yml" "$Destination\rec.yml" '5DFEB2777F6D0DB8177D8128A8ACFCF6E6276DC4AC73EA3BF0DC06D6A5E85D8E'
+$ort = 'onnxruntime-win-x64-1.22.1'
+Get-VerifiedFile "https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/$ort.zip" "$Destination\ort.zip" '855276CD4BE3CDA14FE636C69EB038D75BF5BCD552BDA1193A5D79C51F436DFE'
+$zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "$Destination\ort.zip"))
+try {
+    $files = @{'lib/onnxruntime.dll'='onnxruntime.dll';'LICENSE'='ONNX-LICENSE.txt';'ThirdPartyNotices.txt'='ONNX-ThirdPartyNotices.txt'}
+    foreach ($entry in $files.Keys) {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry("$ort/$entry"), "$Destination\$($files[$entry])", $true)
+    }
+} finally { $zip.Dispose() }

@@ -25,6 +25,7 @@ pub struct Frame {
     pub w: usize,
     pub h: usize,
     pub gray: Vec<u8>,
+    pub bgr: Vec<[u8; 3]>,
 }
 
 #[derive(Debug)]
@@ -35,6 +36,20 @@ pub struct Bubble {
 }
 
 impl Frame {
+    pub fn from_pixels(w: usize, h: usize, data: &[u8], color: bool) -> Self {
+        assert_eq!(data.len(), w * h * 4);
+        let pixels = data.as_chunks::<4>().0;
+        let gray = pixels
+            .iter()
+            .map(|p| ((p[0] as u16 * 29 + p[1] as u16 * 150 + p[2] as u16 * 77) >> 8) as u8)
+            .collect();
+        let bgr = if color {
+            pixels.iter().map(|p| [p[0], p[1], p[2]]).collect()
+        } else {
+            Vec::new()
+        };
+        Self { w, h, gray, bgr }
+    }
     pub fn bubbles(&self) -> Vec<Bubble> {
         let w = self.w;
         let mut found = Vec::new();
@@ -225,7 +240,12 @@ impl Frame {
                 gray[(y + 12) * w + x + 12] = if bubble.dark { 255 - value } else { value };
             }
         }
-        Frame { w, h, gray }
+        Frame {
+            w,
+            h,
+            gray,
+            bgr: Vec::new(),
+        }
     }
 
     pub fn panel(&self, b: &Bubble) -> Area {
@@ -272,5 +292,28 @@ impl Frame {
             }
         }
         best
+    }
+}
+
+impl Frame {
+    pub fn area(&self) -> Area {
+        Area {
+            x: 0,
+            y: 0,
+            w: self.w as i32,
+            h: self.h as i32,
+        }
+    }
+}
+impl Area {
+    pub fn union(self, b: Self) -> Self {
+        let x = self.x.min(b.x);
+        let y = self.y.min(b.y);
+        Self {
+            x,
+            y,
+            w: self.right().max(b.right()) - x,
+            h: self.bottom().max(b.bottom()) - y,
+        }
     }
 }

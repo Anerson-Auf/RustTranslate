@@ -89,97 +89,185 @@ pub fn label(dc: HDC, mut r: RECT, s: &str, size: i32, c: u32, bold: bool, cente
     });
 }
 
-fn wrap(dc: HDC, text: &str, width: i32) -> Vec<String> {
-    let fits = |s: &str| unsafe {
-        let mut size = SIZE::default();
-        let data = wide(s);
+fn width(dc: HDC, text: &str) -> i32 {
+    let mut size = SIZE::default();
+    let data = wide(text);
+    unsafe {
         GetTextExtentPoint32W(dc, data.as_ptr(), data.len() as i32 - 1, &mut size);
-        size.cx <= width
-    };
+    }
+    size.cx
+}
+
+fn wrap(dc: HDC, text: &str, max_width: i32) -> Option<Vec<String>> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
+        if width(dc, word) > max_width {
+            return None;
+        }
         if !line.is_empty() {
-            if fits(&format!("{line} {word}")) {
-                line.push(' ');
-            } else {
+            if width(dc, &format!("{line} {word}")) > max_width {
                 lines.push(std::mem::take(&mut line));
+            } else {
+                line.push(' ');
             }
         }
-        if fits(word) {
-            line.push_str(word);
-            continue;
-        }
-        let mut tail = word;
-        while !fits(tail) {
-            let cut = tail
-                .char_indices()
-                .skip(1)
-                .take_while(|(i, _)| fits(&format!("{}-", &tail[..*i])))
-                .filter(|(i, _)| tail[*i..].chars().count() >= 2)
-                .max_by_key(|(i, _)| {
-                    let prefix = &tail[..*i];
-                    (
-                        prefix.ends_with(['а', 'е', 'ё', 'и', 'о', 'у', 'ы', 'э', 'ю', 'я']),
-                        *i,
-                    )
-                });
-            let Some((cut, _)) = cut else { break };
-            lines.push(format!("{}-", &tail[..cut]));
-            tail = &tail[cut..];
-        }
-        line.push_str(tail);
+        line.push_str(word);
     }
     if !line.is_empty() {
-        lines.push(line)
+        lines.push(line);
     }
-    lines
+    (!lines.is_empty()).then_some(lines)
 }
 
-pub fn caption(dc: HDC, cap: &Caption) -> bool {
+struct Layout {
+    area: Area,
+    lines: Vec<String>,
+    size: i32,
+    step: i32,
+    expanded: bool,
+    bold: bool,
+}
+
+fn layout(dc: HDC, cap: &Caption, w: i32, h: i32, reserved: &[Area]) -> Option<Layout> {
+    use crate::scan::Style;
     let a = cap.rect;
-    let (fg, bg) = if cap.dark {
-        (0xffffff, 0x080808)
-    } else {
-        (0x111111, 0xffffff)
+    let (limit, pad) = match cap.style {
+        Style::Bubble => (22, 3),
+        Style::Title => (23, 9),
+        _ => (16, 6),
     };
-    for (size, split) in (10..=24)
-        .rev()
-        .map(|size| (size, false))
-        .chain((10..=18).rev().map(|size| (size, true)))
-    {
-        let done = font(dc, size, true, || unsafe {
-            let lines = wrap(dc, &cap.text, a.w - 4);
-            if lines.iter().any(|s| {
-                let mut size = SIZE::default();
-                GetTextExtentPoint32W(
-                    dc,
-                    wide(s).as_ptr(),
-                    s.encode_utf16().count() as _,
-                    &mut size,
-                );
-                size.cx > a.w - 4
-            }) {
-                return false;
-            }
-            if !split
-                && lines.join(" ") != cap.text.split_whitespace().collect::<Vec<_>>().join(" ")
-            {
-                return false;
-            }
+    for size in (15..=limit).rev() {
+        let bold = cap.style != Style::Bubble || cap.text.chars().count() < 36;
+        let fit = font(dc, size, bold, || {
             let mut metric = TEXTMETRICW::default();
-            GetTextMetricsW(dc, &mut metric);
-            let height = metric.tmHeight * lines.len() as i32;
-            if lines.is_empty() || height > a.h || a.w < size + 4 {
-                return false;
+            unsafe {
+                GetTextMetricsW(dc, &mut metric);
             }
-            let ink = cap.ink;
-            fill(dc, rect(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2), bg);
-            fill(dc, rect(a.x, a.y, a.w, a.h), bg);
+            let step = metric.tmHeight;
+            let make = |area: Area, lines: Vec<String>, expanded: bool| Layout {
+                area,
+                lines,
+                size,
+                step,
+                expanded,
+                bold,
+            };
+            if let Some(lines) = wrap(dc, &cap.text, a.w - 2 * pad)
+                && step * lines.len() as i32 + 2 * pad <= a.h
+            {
+                let widest = lines.iter().map(|s| width(dc, s)).max().unwrap();
+                let bw = widest + 2 * pad;
+                let bh = step * lines.len() as i32 + 2 * pad;
+                return Some(make(
+                    Area {
+                        x: a.x + (a.w - bw) / 2,
+                        y: a.y + (a.h - bh) / 2,
+                        w: bw,
+                        h: bh,
+                    },
+                    lines,
+                    false,
+                ));
+            }
+            if size > 16 {
+                return None;
+            }
+            let (cx, cy) = (a.x + a.w / 2, a.y + a.h / 2);
+            for max in [100, 128, 142, 156, 196, 252, 320, 420, w] {
+                if max < a.w && max < w {
+                    continue;
+                }
+                let Some(lines) = wrap(dc, &cap.text, max.min(w) - 16) else {
+                    continue;
+                };
+                let bw = lines.iter().map(|s| width(dc, s)).max().unwrap() + 16;
+                let bh = step * lines.len() as i32 + 12;
+                if bh > h || (bh > bw.max(a.h) && max < w) {
+                    continue;
+                }
+                let left = cx - bw / 2;
+                let top = cy - bh / 2;
+                for (dx, dy) in [
+                    (0, 0),
+                    (-bw / 6, 0),
+                    (bw / 6, 0),
+                    (-bw / 3, 0),
+                    (bw / 3, 0),
+                    (0, -bh / 3),
+                    (0, bh / 3),
+                ] {
+                    let area = Area {
+                        x: (left + dx).clamp(0, w - bw),
+                        y: (top + dy).clamp(0, h - bh),
+                        w: bw,
+                        h: bh,
+                    };
+                    let gap = Area {
+                        x: area.x - 2,
+                        y: area.y - 2,
+                        w: bw + 4,
+                        h: bh + 4,
+                    };
+                    if !reserved.iter().any(|r| r.overlaps(gap)) {
+                        return Some(make(area, lines, true));
+                    }
+                }
+            }
+            None
+        });
+        if fit.is_some() {
+            return fit;
+        }
+    }
+    None
+}
+
+pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
+    use crate::scan::Style;
+    let mut drawn = Vec::new();
+    for (i, cap) in items.iter().enumerate() {
+        let mut reserved = drawn.clone();
+        for other in &items[i + 1..] {
+            reserved.push(other.rect);
+            if other.style != Style::Title {
+                reserved.push(other.ink);
+            }
+        }
+        let Some(plan) = layout(dc, cap, w, h, &reserved) else {
+            continue;
+        };
+        let a = plan.area;
+        drawn.push(a);
+        let ink = cap.ink;
+        let (fg, bg) = match cap.style {
+            Style::Bubble if cap.dark => (0xffffff, 0x080808),
+            Style::Bubble => (0x111111, 0xffffff),
+            Style::Band(c) => (0xffffff, ((c & 0xfefefe) >> 1) | 0x100b0b),
+            Style::Title => (color(0xffe6a3), color(0x211c22)),
+            Style::Label => (WHITE, BASE),
+        };
+        match cap.style {
+            Style::Bubble => {
+                fill(dc, rect(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2), bg);
+                if plan.expanded {
+                    rounded(dc, rect(a.x - 1, a.y - 1, a.w + 2, a.h + 2), fg, 19);
+                }
+            }
+            Style::Band(c) => fill(dc, rect(ink.x, ink.y + 2, ink.w, ink.h - 4), c),
+            _ => {}
+        }
+        rounded(
+            dc,
+            rect(a.x, a.y, a.w, a.h),
+            bg,
+            if cap.style == Style::Bubble { 18 } else { 10 },
+        );
+        font(dc, plan.size, plan.bold, || unsafe {
             SetTextColor(dc, fg);
-            let mut y = a.y + (a.h - height) / 2;
-            for line in lines {
-                let mut row = rect(a.x, y, a.w, metric.tmHeight);
+            let mut y = a.y + (a.h - plan.step * plan.lines.len() as i32) / 2;
+            for line in plan.lines {
+                let mut row = rect(a.x, y, a.w, plan.step);
                 DrawTextW(
                     dc,
                     wide(&line).as_ptr(),
@@ -187,15 +275,47 @@ pub fn caption(dc: HDC, cap: &Caption) -> bool {
                     &mut row,
                     DT_SINGLELINE | DT_CENTER | DT_NOPREFIX,
                 );
-                y += metric.tmHeight;
+                y += plan.step;
             }
-            true
         });
-        if done {
-            return true;
-        }
     }
-    false
+    drawn.len()
+}
+
+#[test]
+fn narrow_dialogue_keeps_words_intact() {
+    let dc = unsafe { CreateCompatibleDC(null_mut()) };
+    let ink = Area {
+        x: 99,
+        y: 627,
+        w: 9,
+        h: 115,
+    };
+    let cap = Caption {
+        rect: Area {
+            x: 87,
+            y: 636,
+            w: 40,
+            h: 95,
+        },
+        ink,
+        dark: false,
+        text: "Прекрати, он же услышит.".into(),
+        style: crate::scan::Style::Bubble,
+    };
+    let neighbor = Area {
+        x: 148,
+        y: 630,
+        w: 62,
+        h: 90,
+    };
+    let plan = layout(dc, &cap, 540, 800, &[neighbor]).unwrap();
+    unsafe {
+        DeleteDC(dc);
+    }
+    assert!(plan.size >= 15);
+    assert_eq!(plan.lines.join(" "), cap.text);
+    assert!(plan.area.overlaps(ink) && !plan.area.overlaps(neighbor));
 }
 
 pub fn capture(area: Area, small: bool) -> Option<Frame> {
@@ -231,17 +351,7 @@ pub fn capture(area: Area, small: bool) -> Option<Frame> {
             GdiFlush();
             if ok != 0 {
                 let data = std::slice::from_raw_parts(ptr.cast::<u8>(), (w * h * 4) as usize);
-                let gray = data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| ((p[0] as u16 * 29 + p[1] as u16 * 150 + p[2] as u16 * 77) >> 8) as u8)
-                    .collect();
-                result = Some(Frame {
-                    w: w as _,
-                    h: h as _,
-                    gray,
-                });
+                result = Some(Frame::from_pixels(w as _, h as _, data, !small));
             }
             SelectObject(dc, prev);
         }

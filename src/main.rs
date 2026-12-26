@@ -1,7 +1,11 @@
 #![windows_subsystem = "windows"]
 mod draw;
+mod locale;
+use locale::{Target, tr};
 mod ocr;
 mod regions;
+mod scan;
+mod scene;
 mod translate;
 mod ui;
 mod update;
@@ -124,15 +128,67 @@ impl App {
     }
     fn action(&mut self, id: usize) {
         match id {
-            1..=4 => {
+            SETTINGS => {
+                edit(|v| {
+                    v.preferences = !v.preferences;
+                    v.status.clear();
+                });
+                unsafe {
+                    SetFocus(GetDlgItem(self.win.main, SETTINGS as i32));
+                }
+            }
+            1..=4 | 20..=24 => {
                 self.clear();
-                edit(|v| v.lang = id - 1);
+                edit(|v| {
+                    v.status.clear();
+                    match id {
+                        1..=4 => {
+                            v.settings.source = id - 1;
+                            if id == 1 && v.settings.target == Target::English {
+                                v.settings.target = Target::Russian;
+                                v.status = tr(
+                                    "English source selected. Output switched to Russian.",
+                                    "Для английского оригинала выбран перевод на русский.",
+                                )
+                                .into();
+                            }
+                        }
+                        20..=22 => {
+                            v.settings.interface = id - 20;
+                            v.settings.apply();
+                            v.update.clear();
+                        }
+                        23 => {
+                            v.settings.target = Target::English;
+                            if v.settings.source == 0 {
+                                v.settings.source = 1;
+                                v.status = tr(
+                                    "Source switched to Japanese.",
+                                    "Язык оригинала изменён на японский.",
+                                )
+                                .into();
+                            }
+                        }
+                        24 => v.settings.target = Target::Russian,
+                        _ => unreachable!(),
+                    }
+                    if v.settings.save().is_err() {
+                        v.status = tr(
+                            "Could not save your settings",
+                            "Не удалось сохранить настройки",
+                        )
+                        .into();
+                    }
+                });
+                self.update.refresh_label();
             }
             SELECT => {
                 self.clear();
+                self.worker.prepare();
                 self.reading = None;
                 self.picking = true;
                 edit(|v| {
+                    v.preferences = false;
                     v.active = false;
                     v.paused = false;
                     v.drag = None
@@ -158,12 +214,7 @@ impl App {
                 self.clear();
                 edit(|v| {
                     v.paused = !v.paused;
-                    v.status = if v.paused {
-                        "Пауза  ·  На экране оригинал"
-                    } else {
-                        "Вернитесь в окно с мангой"
-                    }
-                    .into()
+                    v.status.clear()
                 });
                 if !view(|v| v.paused) {
                     unsafe {
@@ -171,7 +222,7 @@ impl App {
                     }
                 }
             }
-            STOP => self.stop("Перевод остановлен"),
+            STOP => self.stop(tr("Translation stopped", "Перевод остановлен")),
             UPDATE => self.update.start(true),
             _ => {}
         }
@@ -203,7 +254,10 @@ impl App {
                 area.x += self.win.desktop.x;
                 area.y += self.win.desktop.y;
                 if area.w < 64 || area.h < 40 || i64::from(area.w) * i64::from(area.h) > 9_000_000 {
-                    self.stop("Выберите от 64 × 40 до 9 млн пикселей");
+                    self.stop(tr(
+                        "Select at least 64 × 40 and up to 9 million pixels",
+                        "Выберите от 64 × 40 до 9 млн пикселей",
+                    ));
                     return;
                 }
                 self.picking = false;
@@ -220,7 +274,10 @@ impl App {
                         || owner == GetDesktopWindow()
                         || owner == GetShellWindow()
                     {
-                        self.stop("Выберите область внутри окна читалки");
+                        self.stop(tr(
+                            "Select an area inside the reader",
+                            "Выберите область внутри окна читалки",
+                        ));
                         return;
                     }
                     SetForegroundWindow(owner);
@@ -233,7 +290,10 @@ impl App {
                     };
                     ShowWindow(self.win.picker, SW_HIDE);
                     if !read.covers_area() {
-                        self.stop("Выделите страницу внутри одного окна");
+                        self.stop(tr(
+                            "Keep the selection inside a single window",
+                            "Выделите страницу внутри одного окна",
+                        ));
                         return;
                     }
                     self.reading = Some(read);
@@ -250,13 +310,13 @@ impl App {
                 edit(|v| {
                     v.active = true;
                     v.drag = None;
-                    v.status = "Перевод включён  ·  Вернитесь в окно с мангой".into()
+                    v.status.clear()
                 });
                 self.win.refresh();
                 return;
             }
             WM_RBUTTONDOWN => {
-                self.stop("Выбор отменён");
+                self.stop(tr("Selection cancelled", "Выбор отменён"));
                 return;
             }
             _ => return,
@@ -269,7 +329,7 @@ impl App {
         }
         if self.picking {
             if unsafe { GetForegroundWindow() } != self.win.picker {
-                self.stop("Выбор отменён")
+                self.stop(tr("Selection cancelled", "Выбор отменён"))
             }
             return;
         }
@@ -289,7 +349,10 @@ impl App {
             return;
         }
         let Some(sample) = capture(read.area, true) else {
-            self.stop("Не удалось прочитать область экрана");
+            self.stop(tr(
+                "Unable to capture this area",
+                "Не удалось прочитать область экрана",
+            ));
             return;
         };
         if read.change.sample(sample.gray) {
@@ -305,7 +368,7 @@ impl App {
             }
             return;
         }
-        if read.change.stable >= 3 && !read.submitted {
+        if read.change.stable >= 2 && !read.submitted {
             let Some(frame) = capture(read.area, false) else {
                 return;
             };
@@ -316,11 +379,18 @@ impl App {
             let job = Job {
                 id: self.epoch,
                 frame,
-                lang: view(|v| LANGS[v.lang]),
+                lang: view(|v| LANGS[v.settings.source]),
+                target: view(|v| v.settings.target),
             };
             if self.worker.submit(job) {
                 read.submitted = true;
-                edit(|v| v.note = "Распознаю текст…    Ctrl + Alt + Z  ·  Пауза".into());
+                edit(|v| {
+                    v.note = tr(
+                        "Reading text…    Ctrl + Alt + Z  ·  Pause",
+                        "Распознаю текст…    Ctrl + Alt + Z  ·  Пауза",
+                    )
+                    .into()
+                });
                 unsafe {
                     ShowWindow(self.win.overlay, SW_SHOWNOACTIVATE);
                 }
@@ -339,9 +409,11 @@ impl App {
                 Progress::Done(res) => {
                     v.note = match res {
                         Err(e) => e.to_string(),
-                        Ok(_) if v.captions.is_empty() => {
-                            "Текст не найден. Увеличьте масштаб страницы".into()
-                        }
+                        Ok(_) if v.captions.is_empty() => tr(
+                            "No text found. Zoom in on the page",
+                            "Текст не найден. Увеличьте масштаб страницы",
+                        )
+                        .into(),
                         _ => String::new(),
                     };
                     if !v.note.is_empty() {
@@ -368,7 +440,13 @@ impl App {
                     key as _,
                 ) == 0
                 {
-                    edit(|v| v.status = "Часть сочетаний занята. Используйте кнопки".into());
+                    edit(|v| {
+                        v.status = tr(
+                            "Some shortcuts are in use. Use the buttons instead",
+                            "Часть сочетаний занята. Используйте кнопки",
+                        )
+                        .into()
+                    });
                 }
             }
             SetTimer(main, 1, 145, None);
@@ -383,15 +461,20 @@ impl App {
                     WM_TIMER if msg.hwnd == main => self.tick(),
                     ACTION | WM_HOTKEY => self.action(msg.wParam),
                     WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize => {
-                        self.stop("Перевод остановлен")
+                        if view(|v| v.preferences) {
+                            self.action(SETTINGS)
+                        } else {
+                            self.stop(tr("Translation stopped", "Перевод остановлен"))
+                        }
                     }
                     WM_KEYDOWN if msg.wParam == VK_RETURN as usize && !self.picking => {
                         let id = GetDlgCtrlID(GetFocus());
                         self.action(if id > 0 { id as usize } else { SELECT })
                     }
-                    WM_DISPLAYCHANGE => {
-                        self.stop("Изменились параметры экрана. Выберите область заново")
-                    }
+                    WM_DISPLAYCHANGE => self.stop(tr(
+                        "Display changed. Select the area again",
+                        "Изменились параметры экрана. Выберите область заново",
+                    )),
                     WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_RBUTTONDOWN
                         if self.picking =>
                     {
@@ -415,6 +498,7 @@ impl App {
 }
 
 fn main() {
+    view(|_| ());
     unsafe {
         std::env::set_var("OMP_THREAD_LIMIT", "1");
     }

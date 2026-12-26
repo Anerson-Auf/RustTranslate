@@ -29,7 +29,7 @@ impl Language {
             Self::Korean => c"kor",
         }
     }
-    fn accepts(self, c: char) -> bool {
+    pub fn accepts(self, c: char) -> bool {
         match self {
             Self::English => c.is_ascii_alphabetic(),
             Self::Korean => matches!(c,'가'..='힣'|'ㄱ'..='ㅎ'|'ㅏ'..='ㅣ'),
@@ -151,6 +151,7 @@ fn manga() {
     for n in 12..=21 {
         let gray = std::fs::read(dir.join(format!("{n}.gray"))).unwrap();
         let frame = Frame {
+            bgr: Vec::new(),
             w: 1200,
             h: gray.len() / 1200,
             gray,

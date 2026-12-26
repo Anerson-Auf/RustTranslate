@@ -20,16 +20,17 @@ pub const LANGS: [Language; 4] = [
     Language::Japanese,
     Language::Korean,
 ];
-const NAMES: [&str; 4] = ["Английский", "Японский ↓", "Японский →", "Корейский"];
 pub const SELECT: usize = 10;
 pub const PAUSE: usize = 11;
 pub const STOP: usize = 12;
 pub const UPDATE: usize = 13;
+pub const SETTINGS: usize = 14;
 pub const ACTION: u32 = WM_APP + 1;
+use crate::locale::{Settings, Target, tr};
 
-#[derive(Default)]
 pub struct View {
-    pub lang: usize,
+    pub settings: Settings,
+    pub preferences: bool,
     pub status: String,
     pub note: String,
     pub captions: Vec<Caption>,
@@ -39,8 +40,38 @@ pub struct View {
     pub active: bool,
     pub paused: bool,
 }
+
+impl View {
+    pub fn hint(&self) -> &'static str {
+        if self.paused {
+            tr(
+                "Paused · Showing the original",
+                "Пауза  ·  На экране оригинал",
+            )
+        } else if self.active {
+            tr(
+                "Switch back to your reader to continue",
+                "Вернитесь в окно с мангой",
+            )
+        } else {
+            tr(
+                "Open a chapter and select the source language",
+                "Откройте главу и выберите язык оригинала",
+            )
+        }
+    }
+    pub fn selected(&self, id: usize) -> bool {
+        match id {
+            1..=4 => id == self.settings.source + 1,
+            20..=22 => id == self.settings.interface + 20,
+            23 => self.settings.target == Target::English,
+            24 => self.settings.target == Target::Russian,
+            _ => false,
+        }
+    }
+}
 thread_local! {
-    static VIEW:RefCell<View>=RefCell::new(View{status:"Откройте главу и выберите язык оригинала".into(),update:"Проверить обновления".into(),..View::default()});
+    static VIEW:RefCell<View>=RefCell::new(View{settings:Settings::load(),preferences:false,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
 }
 pub fn edit(f: impl FnOnce(&mut View)) {
     VIEW.with_borrow_mut(f)
@@ -48,7 +79,6 @@ pub fn edit(f: impl FnOnce(&mut View)) {
 pub fn view<T>(f: impl FnOnce(&View) -> T) -> T {
     VIEW.with_borrow(f)
 }
-
 pub fn px(i: i32) -> i32 {
     unsafe { (i * GetDpiForSystem() as i32 + 48) / 96 }
 }
@@ -56,77 +86,156 @@ fn box_at(x: i32, y: i32, w: i32, h: i32) -> RECT {
     rect(px(x), px(y), px(w), px(h))
 }
 fn title(id: usize, v: &View) -> String {
-    match id {
-        1..=4 => format!(
-            "{}{}",
-            if id == v.lang + 1 { "✓  " } else { "" },
-            NAMES[id - 1]
+    let name = match id {
+        1 => tr("English", "Английский"),
+        2 => tr("Japanese ↓", "Японский ↓"),
+        3 => tr("Japanese →", "Японский →"),
+        4 => tr("Korean", "Корейский"),
+        SELECT if v.active => tr(
+            "Reselect area    Ctrl + Alt + S",
+            "Выбрать заново    Ctrl + Alt + S",
         ),
-        SELECT => if v.active {
-            "Выбрать заново    Ctrl + Alt + S"
-        } else {
-            "Выбрать область    Ctrl + Alt + S"
-        }
-        .into(),
-        PAUSE => if v.paused {
-            "Продолжить    Ctrl + Alt + Z"
-        } else {
-            "Пауза    Ctrl + Alt + Z"
-        }
-        .into(),
-        STOP => "Стоп    Ctrl + Alt + X".into(),
-        UPDATE => v.update.clone(),
-        _ => String::new(),
+        SELECT => tr(
+            "Select area    Ctrl + Alt + S",
+            "Выбрать область    Ctrl + Alt + S",
+        ),
+        PAUSE if v.paused => tr("Resume    Ctrl + Alt + Z", "Продолжить    Ctrl + Alt + Z"),
+        PAUSE => tr("Pause    Ctrl + Alt + Z", "Пауза    Ctrl + Alt + Z"),
+        STOP => tr("Stop    Ctrl + Alt + X", "Стоп    Ctrl + Alt + X"),
+        UPDATE if v.update.is_empty() => tr("Check for updates", "Проверить обновления"),
+        UPDATE => return v.update.clone(),
+        SETTINGS if v.preferences => tr("Done", "Готово"),
+        SETTINGS => tr("Settings", "Настройки"),
+        20 => tr("System", "Система"),
+        21 | 23 => "English",
+        22 | 24 => "Русский",
+        _ => "",
+    };
+    if v.selected(id) {
+        format!("✓  {name}")
+    } else {
+        name.into()
     }
 }
 fn panel(dc: HDC) {
     fill(dc, box_at(0, 0, 462, 408), BASE);
     view(|v| {
+        let heading = if v.preferences {
+            tr("Settings", "Настройки")
+        } else if v.settings.target == Target::Russian {
+            tr("Translate into Russian", "Перевод на русский")
+        } else {
+            tr("Translate into English", "Перевод на английский")
+        };
         label(
             dc,
-            box_at(22, 12, 324, 36),
-            "Перевод на русский",
-            px(23),
+            box_at(22, 12, 300, 36),
+            heading,
+            px(22),
             WHITE,
             true,
             false,
         );
-        label(
-            dc,
-            box_at(23, 51, 418, 23),
-            &v.status,
-            px(14),
-            MUTED,
-            false,
-            false,
-        );
-        label(
-            dc,
-            box_at(23, 84, 318, 22),
-            "Язык оригинала",
-            px(14),
-            LILAC,
-            true,
-            false,
-        );
-        label(
-            dc,
-            box_at(22, 312, 418, 20),
-            "Распознавание на ПК. В MyMemory уходит только текст.",
-            px(13),
-            MUTED,
-            false,
-            false,
-        );
-        label(
-            dc,
-            box_at(22, 333, 418, 20),
-            "Бесплатно до 5 000 знаков в день. Не выделяйте личные данные.",
-            px(13),
-            MUTED,
-            false,
-            false,
-        );
+        if v.preferences {
+            label(
+                dc,
+                box_at(23, 65, 410, 22),
+                tr("App language", "Язык интерфейса"),
+                px(14),
+                LILAC,
+                true,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 139, 416, 22),
+                tr(
+                    "System follows the Windows display language.",
+                    "«Система» использует язык интерфейса Windows.",
+                ),
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 181, 410, 22),
+                tr("Translate into", "Язык перевода"),
+                px(14),
+                LILAC,
+                true,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 258, 416, 22),
+                tr(
+                    "Select the source language on the main screen.",
+                    "Язык оригинала выбирается на главном экране.",
+                ),
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 295, 416, 32),
+                &v.status,
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+        } else {
+            label(
+                dc,
+                box_at(23, 51, 418, 23),
+                if v.status.is_empty() {
+                    v.hint()
+                } else {
+                    &v.status
+                },
+                px(14),
+                MUTED,
+                false,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 84, 318, 22),
+                tr("Source language", "Язык оригинала"),
+                px(14),
+                LILAC,
+                true,
+                false,
+            );
+            label(
+                dc,
+                box_at(22, 312, 418, 20),
+                tr(
+                    "OCR runs locally. Only text is sent to MyMemory.",
+                    "Распознавание на ПК. В MyMemory уходит только текст.",
+                ),
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+            label(
+                dc,
+                box_at(22, 333, 418, 20),
+                tr(
+                    "5,000 characters a day. Keep private data outside the area.",
+                    "Бесплатно до 5 000 знаков в день. Не выделяйте личные данные.",
+                ),
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+        }
         fill(dc, box_at(22, 361, 418, 1), color(0x343040));
         label(
             dc,
@@ -146,7 +255,7 @@ fn button(item: &DRAWITEMSTRUCT) {
     let state = item.itemState;
     view(|v| {
         let hot = v.hover == id;
-        let selected = id == v.lang + 1;
+        let selected = v.selected(id);
         let pressed = state & ODS_SELECTED != 0;
         let disabled = state & ODS_DISABLED != 0;
         let (bg, fg) = if id == SELECT {
@@ -224,7 +333,10 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
                 label(
                     dc,
                     rect(0, px(42), w, px(50)),
-                    "Выделите страницу мышью    ·    Esc для отмены",
+                    tr(
+                        "Drag to select a page    ·    Esc to cancel",
+                        "Выделите страницу мышью    ·    Esc для отмены",
+                    ),
                     px(24),
                     WHITE,
                     true,
@@ -232,12 +344,9 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
                 );
             }
         } else {
-            let mut shown = 0;
-            for cap in &v.captions {
-                shown += caption(dc, cap) as usize
-            }
-            let note = if shown == 0 && !v.captions.is_empty() && v.note.is_empty() {
-                "Увеличьте масштаб страницы"
+            let shown = captions(dc, &v.captions, w, h);
+            let note = if shown < v.captions.len() && v.note.is_empty() {
+                tr("Zoom in on the page", "Увеличьте масштаб страницы")
             } else {
                 &v.note
             };
@@ -381,15 +490,19 @@ impl Windows {
             );
             ensure!(
                 !main.is_null() && !overlay.is_null() && !picker.is_null(),
-                "Не удалось создать окно"
+                tr("Could not create the window", "Не удалось создать окно")
             );
             SetLayeredWindowAttributes(picker, KEY, 160, LWA_COLORKEY | LWA_ALPHA);
             SetLayeredWindowAttributes(overlay, KEY, 255, LWA_COLORKEY);
             ensure!(
                 SetWindowDisplayAffinity(overlay, WDA_EXCLUDEFROMCAPTURE) != 0,
-                "Для перевода требуется Windows 10 2004 или новее"
+                tr(
+                    "Windows 10 version 2004 or later is required",
+                    "Для перевода требуется Windows 10 2004 или новее"
+                )
             );
             for (id, x, y, w, h) in [
+                (SETTINGS, 330, 14, 110, 31),
                 (1, 22, 112, 205, 38),
                 (2, 235, 112, 205, 38),
                 (3, 22, 158, 205, 38),
@@ -398,6 +511,11 @@ impl Windows {
                 (PAUSE, 22, 262, 205, 36),
                 (STOP, 235, 262, 205, 36),
                 (UPDATE, 180, 368, 260, 30),
+                (20, 22, 94, 134, 38),
+                (21, 164, 94, 134, 38),
+                (22, 306, 94, 134, 38),
+                (23, 22, 210, 205, 38),
+                (24, 235, 210, 205, 38),
             ] {
                 let name = view(|v| title(id, v));
                 CreateWindowExW(
@@ -427,8 +545,12 @@ impl Windows {
     }
     pub fn refresh(&self) {
         unsafe {
-            for id in [1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE] {
+            for id in [
+                1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE, SETTINGS, 20, 21, 22, 23, 24,
+            ] {
                 let button = GetDlgItem(self.main, id as i32);
+                let show = view(|v| id == UPDATE || id == SETTINGS || (id >= 20) == v.preferences);
+                ShowWindow(button, if show { SW_SHOWNA } else { SW_HIDE });
                 let name = view(|v| title(id, v));
                 SetWindowTextW(button, wide(&name).as_ptr());
                 if id == PAUSE || id == STOP {
