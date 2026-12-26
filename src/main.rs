@@ -114,11 +114,34 @@ impl App {
                 .into();
                 return;
             };
-            if key == v.settings.shortcut && v.binding.is_some() {
+            let chapter = v.typography;
+            let (current, other, slot) = if chapter {
+                (
+                    v.settings.chapter_key,
+                    v.settings.shortcut,
+                    &mut v.chapter_binding,
+                )
+            } else {
+                (v.settings.shortcut, v.settings.chapter_key, &mut v.binding)
+            };
+            if key == other {
+                v.status = tr(
+                    "Already assigned to the other action",
+                    "Клавиша уже назначена другому действию",
+                )
+                .into();
+                return;
+            }
+            if key == current && slot.is_some() {
                 v.status.clear();
                 return;
             }
-            let binding = match hotkey::Registration::bind(self.win.main, key, v.binding.as_ref()) {
+            let register = if chapter {
+                hotkey::Registration::chapter
+            } else {
+                hotkey::Registration::bind
+            };
+            let binding = match register(self.win.main, key, slot.as_ref()) {
                 Ok(binding) => binding,
                 Err(message) => {
                     v.status = message.into();
@@ -126,7 +149,11 @@ impl App {
                 }
             };
             let mut settings = v.settings;
-            settings.shortcut = key;
+            if chapter {
+                settings.chapter_key = key;
+            } else {
+                settings.shortcut = key;
+            }
             if settings.save().is_err() {
                 v.status = tr(
                     "Could not save this shortcut",
@@ -136,10 +163,14 @@ impl App {
                 return;
             }
             v.settings = settings;
-            v.binding = v.active.then_some(binding);
+            *slot = v.active.then_some(binding);
             v.status = format!(
                 "{}  {}",
-                tr("Translation shortcut", "Клавиша перевода"),
+                if chapter {
+                    tr("New chapter", "Новая глава")
+                } else {
+                    tr("Translation shortcut", "Клавиша перевода")
+                },
                 key.name()
             );
         });
@@ -204,6 +235,7 @@ impl App {
         self.reading = None;
         edit(|v| {
             v.binding = None;
+            v.chapter_binding = None;
             v.detected = None;
             v.recording = false;
             v.active = false;
@@ -221,17 +253,17 @@ impl App {
         self.win.refresh();
     }
     fn action(&mut self, id: usize) {
-        if id != REBIND {
+        if !matches!(id, REBIND | CHAPTER_KEY) {
             edit(|v| v.recording = false);
         }
         match id {
-            REBIND => {
+            REBIND | CHAPTER_KEY => {
                 edit(|v| {
                     v.status.clear();
                     v.recording = !v.recording;
                 });
                 unsafe {
-                    SetFocus(GetDlgItem(self.win.main, REBIND as i32));
+                    SetFocus(GetDlgItem(self.win.main, id as i32));
                 }
             }
             AUTO | MANUAL => {
@@ -395,6 +427,7 @@ impl App {
                 self.picking = Some(false);
                 edit(|v| {
                     v.binding = None;
+                    v.chapter_binding = None;
                     v.detected = None;
                     v.preferences = false;
                     v.typography = false;
@@ -553,6 +586,17 @@ impl App {
                     match hotkey::Registration::bind(self.win.main, v.settings.shortcut, None) {
                         Ok(binding) => v.binding = Some(binding),
                         Err(message) => v.status = message.into(),
+                    }
+                    match hotkey::Registration::chapter(self.win.main, v.settings.chapter_key, None)
+                    {
+                        Ok(binding) => v.chapter_binding = Some(binding),
+                        Err(_) => {
+                            v.status = tr(
+                                "New chapter shortcut unavailable",
+                                "Клавиша новой главы занята",
+                            )
+                            .into()
+                        }
                     }
                 });
                 self.win.refresh();
@@ -894,12 +938,7 @@ impl App {
     fn run(&mut self) {
         unsafe {
             let main = self.win.main;
-            for (id, key) in [
-                (SELECT, b'S'),
-                (PAUSE, b'Z'),
-                (STOP, b'X'),
-                (NEW_CHAPTER, b'N'),
-            ] {
+            for (id, key) in [(SELECT, b'S'), (PAUSE, b'Z'), (STOP, b'X')] {
                 if RegisterHotKey(
                     main,
                     id as _,
@@ -958,7 +997,7 @@ impl App {
                             continue;
                         }
                         WM_LBUTTONDOWN | WM_RBUTTONDOWN
-                            if GetDlgCtrlID(msg.hwnd) != REBIND as i32 =>
+                            if !matches!(GetDlgCtrlID(msg.hwnd) as usize, REBIND | CHAPTER_KEY) =>
                         {
                             self.cancel_recording()
                         }
@@ -974,6 +1013,17 @@ impl App {
                             })
                         {
                             self.action(REREAD);
+                        }
+                    }
+                    WM_HOTKEY if matches!(msg.wParam, hotkey::CHAPTER_A | hotkey::CHAPTER_B) => {
+                        if view(|v| {
+                            v.chapter_binding
+                                .as_ref()
+                                .is_some_and(|b| b.accepts(msg.wParam))
+                        }) && self.reading.as_ref().is_some_and(|r| {
+                            GetForegroundWindow() == r.owner || GetForegroundWindow() == main
+                        }) {
+                            self.action(NEW_CHAPTER);
                         }
                     }
                     ACTION | WM_HOTKEY => self.action(msg.wParam),
@@ -1009,7 +1059,10 @@ impl App {
                 }
             }
             self.clear();
-            edit(|v| v.binding = None);
+            edit(|v| {
+                v.binding = None;
+                v.chapter_binding = None;
+            });
             DestroyWindow(self.win.overlay);
             DestroyWindow(self.win.picker);
             DestroyWindow(self.win.main);

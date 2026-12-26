@@ -288,8 +288,27 @@ fn rebind_selected_area() {
         && v.settings.shortcut == chord(VK_F20)));
     let freed = hotkey::Registration::bind(app.win.picker, chord(VK_F19), None).unwrap();
     drop(freed);
+    edit(|v| v.typography = true);
+    app.set_shortcut(Some(chord(VK_F19)));
+    assert!(view(|v| v
+        .chapter_binding
+        .as_ref()
+        .unwrap()
+        .accepts(hotkey::CHAPTER_A)));
+    app.set_shortcut(Some(chord(VK_F20)));
+    assert!(view(
+        |v| v.settings.chapter_key == chord(VK_F19) && v.settings.shortcut == chord(VK_F20)
+    ));
+    app.set_shortcut(Some(chord(VK_F18)));
+    assert!(view(|v| v
+        .chapter_binding
+        .as_ref()
+        .unwrap()
+        .accepts(hotkey::CHAPTER_B)));
     edit(|v| {
         v.active = false;
+        v.typography = false;
+        v.chapter_binding = None;
         v.binding = None;
     });
     unsafe {

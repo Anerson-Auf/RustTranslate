@@ -34,6 +34,7 @@ pub const NEW_CHAPTER: usize = 39;
 pub const AUTO: usize = 15;
 pub const MANUAL: usize = 16;
 pub const REBIND: usize = 17;
+pub const CHAPTER_KEY: usize = 40;
 pub const ACTION: u32 = WM_APP + 1;
 pub const DEACTIVATE: u32 = WM_APP + 2;
 use crate::locale::{Face, Mode, Provider, Settings, Target, tr};
@@ -41,6 +42,7 @@ use crate::locale::{Face, Mode, Provider, Settings, Target, tr};
 pub struct View {
     pub recording: bool,
     pub binding: Option<crate::hotkey::Registration>,
+    pub chapter_binding: Option<crate::hotkey::Registration>,
     pub detected: Option<Language>,
     pub settings: Settings,
     pub downloading: Option<u64>,
@@ -92,7 +94,7 @@ impl View {
         match id {
             AUTO => !self.settings.manual,
             MANUAL => self.settings.manual,
-            REBIND => self.recording,
+            REBIND | CHAPTER_KEY => self.recording,
             1..=5 => id == self.settings.source + 1,
             30..=32 => self.settings.mode == Mode::ALL[id - 30],
             33..=35 => self.settings.font == Face::ALL[id - 33],
@@ -107,7 +109,7 @@ impl View {
     }
 }
 thread_local! {
-    static VIEW:RefCell<View>=RefCell::new(View{recording:false,binding:None,detected:None,settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
+    static VIEW:RefCell<View>=RefCell::new(View{recording:false,binding:None,chapter_binding:None,detected:None,settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
 }
 pub fn edit(f: impl FnOnce(&mut View)) {
     VIEW.with_borrow_mut(f)
@@ -151,32 +153,24 @@ fn title(id: usize, v: &View) -> String {
         APPEARANCE => tr("Reading", "Чтение"),
         30..=32 => Mode::ALL[id - 30].name(),
         33..=35 => Face::ALL[id - 33].name(),
-        NEW_CHAPTER => tr("New chapter   Ctrl+Alt+N", "Новая глава   Ctrl+Alt+N"),
+        NEW_CHAPTER => tr("New chapter", "Новая глава"),
         AUTO => tr("Auto", "Авто"),
         MANUAL => tr("On key", "По клавише"),
-        REBIND if v.recording => tr("Press keys…", "Нажмите клавиши…"),
-        REBIND => {
-            let name = v.settings.shortcut.name();
+        REBIND | CHAPTER_KEY if v.recording => tr("Press keys…", "Нажмите клавиши…"),
+        REBIND | CHAPTER_KEY => {
+            let name = if id == CHAPTER_KEY {
+                v.settings.chapter_key
+            } else {
+                v.settings.shortcut
+            }
+            .name();
             if name.len() > 12 {
                 return name;
             }
             return format!("{}   {}", tr("Key", "Клавиша"), name);
         }
-        REREAD => {
-            let name = v.settings.shortcut.name();
-            if name.len() > 14 {
-                return tr("Translate selected area", "Перевести область").into();
-            }
-            return format!(
-                "{}   {}",
-                if v.settings.manual {
-                    tr("Translate", "Перевести")
-                } else {
-                    tr("Retry", "Повторить")
-                },
-                v.settings.shortcut.name()
-            );
-        }
+        REREAD if v.settings.manual => tr("Translate", "Перевести"),
+        REREAD => tr("Retry", "Повторить"),
         SETTINGS if v.preferences => tr("Done", "Готово"),
         SETTINGS => tr("Settings", "Настройки"),
         20 => tr("System", "Система"),
@@ -310,10 +304,12 @@ fn panel(dc: HDC) {
             label(
                 dc,
                 box_at(23, 266, 416, 33),
-                if v.status.is_empty() {
+                if v.recording {
+                    v.hint()
+                } else if v.status.is_empty() {
                     tr(
-                        "Start a new chapter to clear remembered dialogue.",
-                        "Новая глава очищает память предыдущих реплик.",
+                        "New chapter clears memory. Click Key to change its shortcut.",
+                        "«Новая глава» очищает память. «Клавиша» меняет сочетание.",
                     )
                 } else {
                     &v.status
@@ -843,8 +839,9 @@ impl Windows {
                 (33, 22, 167, 134, 36),
                 (34, 164, 167, 134, 36),
                 (35, 306, 167, 134, 36),
-                (NEW_CHAPTER, 22, 305, 205, 38),
-                (REREAD, 235, 305, 205, 38),
+                (NEW_CHAPTER, 22, 305, 112, 38),
+                (CHAPTER_KEY, 142, 305, 185, 38),
+                (REREAD, 335, 305, 105, 38),
                 (5, 235, 77, 205, 29),
                 (1, 22, 112, 205, 38),
                 (2, 235, 112, 205, 38),
@@ -926,12 +923,13 @@ impl Windows {
                 34,
                 35,
                 NEW_CHAPTER,
+                CHAPTER_KEY,
                 REREAD,
             ] {
                 let button = GetDlgItem(self.main, id as i32);
                 let show = view(|v| match id {
                     APPEARANCE => v.preferences,
-                    30..=35 | NEW_CHAPTER | REREAD => v.preferences && v.typography,
+                    30..=35 | NEW_CHAPTER | REREAD | CHAPTER_KEY => v.preferences && v.typography,
                     20..=26 | QWEN => v.preferences && !v.typography,
                     DOWNLOAD => {
                         v.preferences

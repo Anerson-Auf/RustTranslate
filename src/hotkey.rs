@@ -50,12 +50,18 @@ fn key_name(key: u16) -> Option<String> {
 }
 
 impl Shortcut {
+    pub fn chapter() -> Self {
+        Self {
+            mods: MOD_CONTROL | MOD_ALT,
+            key: VK_N,
+        }
+    }
     pub fn new(mods: u32, key: u16) -> Option<Self> {
         if mods & !(MOD_CONTROL | MOD_ALT | MOD_SHIFT) != 0
             || key == VK_F12
             || (key == VK_F4 && mods & MOD_ALT != 0)
             || (mods & (MOD_CONTROL | MOD_ALT) == 0 && !(VK_F1..=VK_F24).contains(&key))
-            || (mods == (MOD_CONTROL | MOD_ALT) && matches!(key, VK_S | VK_X | VK_Z | VK_N))
+            || (mods == (MOD_CONTROL | MOD_ALT) && matches!(key, VK_S | VK_X | VK_Z))
         {
             return None;
         }
@@ -104,13 +110,26 @@ pub struct Registration {
 
 pub const SLOT_A: usize = 400;
 pub const SLOT_B: usize = 401;
+pub const CHAPTER_A: usize = 402;
+pub const CHAPTER_B: usize = 403;
 
 impl Registration {
     pub fn bind(window: HWND, key: Shortcut, old: Option<&Self>) -> Result<Self, &'static str> {
-        let id = if old.is_some_and(|r| r.id == SLOT_A as i32) {
-            SLOT_B
+        Self::register(window, key, old, SLOT_A)
+    }
+    pub fn chapter(window: HWND, key: Shortcut, old: Option<&Self>) -> Result<Self, &'static str> {
+        Self::register(window, key, old, CHAPTER_A)
+    }
+    fn register(
+        window: HWND,
+        key: Shortcut,
+        old: Option<&Self>,
+        base: usize,
+    ) -> Result<Self, &'static str> {
+        let id = if old.is_some_and(|r| r.id == base as i32) {
+            base + 1
         } else {
-            SLOT_A
+            base
         } as i32;
         if unsafe { RegisterHotKey(window, id, key.mods | MOD_NOREPEAT, key.key as u32) } == 0 {
             return Err(tr(

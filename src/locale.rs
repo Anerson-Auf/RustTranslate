@@ -82,6 +82,7 @@ impl Face {
 pub struct Settings {
     pub manual: bool,
     pub shortcut: Shortcut,
+    pub chapter_key: Shortcut,
     pub mode: Mode,
     pub font: Face,
     pub provider: Provider,
@@ -112,17 +113,26 @@ impl Settings {
             .as_u64()
             .filter(|n| *n < 5 && (*n != 0 || target != Target::English))
             .unwrap_or(4) as usize;
+        let read_key = |name: &str| {
+            Shortcut::new(
+                u32::try_from(value[name]["modifiers"].as_u64()?).ok()?,
+                u16::try_from(value[name]["key"].as_u64()?).ok()?,
+            )
+        };
+        let shortcut = read_key("shortcut").unwrap_or_default();
+        let chapter_key = read_key("chapter_key")
+            .filter(|key| *key != shortcut)
+            .unwrap_or_else(|| {
+                if shortcut == Shortcut::chapter() {
+                    Shortcut::default()
+                } else {
+                    Shortcut::chapter()
+                }
+            });
         Self {
             manual: value["manual"].as_bool().unwrap_or(false),
-            shortcut: value["shortcut"]["modifiers"]
-                .as_u64()
-                .and_then(|m| {
-                    Shortcut::new(
-                        u32::try_from(m).ok()?,
-                        u16::try_from(value["shortcut"]["key"].as_u64()?).ok()?,
-                    )
-                })
-                .unwrap_or_default(),
+            shortcut,
+            chapter_key,
             mode: Mode::ALL
                 .into_iter()
                 .find(|m| Some(m.name()) == value["mode"].as_str())
@@ -185,6 +195,7 @@ impl Settings {
             tmp.as_file(),
             &json!({"interface":(["system","en","ru"][self.interface]),"target":self.target.code(),"source":self.source,
                 "manual":self.manual, "shortcut":{"modifiers":self.shortcut.mods,"key":self.shortcut.key},
+                "chapter_key":{"modifiers":self.chapter_key.mods,"key":self.chapter_key.key},
                 "mode":self.mode.name(),"font":self.font.name(),"engine": self.provider.code()}),
         )?;
         tmp.persist(file)?;
@@ -201,6 +212,7 @@ fn respects_explicit_language_and_rejects_bad_source() {
     assert_eq!(Settings::parse(Value::Null, false).target, Target::English);
     let s = Settings::parse(json!({"interface":"en","target":"ru","source":999}), true);
     assert_eq!((s.interface, s.target, s.source), (1, Target::Russian, 4));
+    assert_eq!(legacy.chapter_key, Shortcut::chapter());
     for (name, provider) in [
         ("local", Provider::Opus),
         ("mymemory", Provider::MyMemory),
@@ -228,6 +240,7 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
         Settings {
             manual: true,
             shortcut: Shortcut::new(0, 119).unwrap(),
+            chapter_key: Shortcut::new(0, 120).unwrap(),
             mode: Mode::Native,
             font: Face::Comic,
             provider,
@@ -241,6 +254,7 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
         let saved = Settings::parse(value, false);
         assert!(saved.manual);
         assert_eq!(saved.shortcut.name(), "F8");
+        assert_eq!(saved.chapter_key.name(), "F9");
         assert_eq!(saved.provider, provider);
         assert_eq!((saved.mode, saved.font), (Mode::Native, Face::Comic));
         assert_eq!(
