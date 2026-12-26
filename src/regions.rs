@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Area {
     pub x: i32,
     pub y: i32,
@@ -21,6 +21,7 @@ impl Area {
     }
 }
 
+#[derive(Clone)]
 pub struct Frame {
     pub w: usize,
     pub h: usize,

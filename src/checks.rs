@@ -551,7 +551,60 @@ fn check_local_page(provider: Provider) {
         println!("Shown {shown}/{}", labels.len());
         assert!(labels.iter().any(|c| c.text == "Э-э?"));
         assert!(shown >= 10);
+        if pass == 1 && provider == Provider::Qwen {
+            for (face, mode) in [
+                (Face::Segoe, Mode::Overlay),
+                (Face::Georgia, Mode::Native),
+                (Face::Comic, Mode::Clean),
+            ] {
+                let shown = render_style(
+                    &dir.join(format!("{mode:?}.bmp")),
+                    &data,
+                    1109,
+                    799,
+                    &labels,
+                    face,
+                    mode,
+                );
+                println!("{mode:?} {shown}/{}", labels.len());
+                assert_eq!(shown, labels.len());
+            }
+        }
     }
+}
+
+#[test]
+#[ignore = "Requires the 1289 x 791 cover capture"]
+fn artwork() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let data = std::fs::read(dir.join("2.bgra")).unwrap();
+    let job = Job {
+        provider: Provider::Opus,
+        id: 1,
+        frame: Frame::from_pixels(1289, 791, &data, true),
+        lang: Language::Vertical,
+        target: Target::Russian,
+    };
+    let mut labels = scan::Scanner::default().scan(&job, || true).unwrap();
+    for cap in &mut labels {
+        cap.text = match cap.style {
+            scan::Style::Title => "Свадьба светлячков",
+            scan::Style::Band(_) => "Ради семьи",
+            _ => "Глава 1",
+        }
+        .into();
+    }
+    let shown = render_style(
+        &dir.join("colorClean.bmp"),
+        &data,
+        1289,
+        791,
+        &labels,
+        Face::Segoe,
+        Mode::Clean,
+    );
+    assert!(shown >= 6);
+    assert_eq!(shown, labels.len());
 }
 
 #[test]
@@ -682,6 +735,19 @@ fn render(
     h: usize,
     labels: &[translate::Caption],
 ) -> usize {
+    render_style(path, data, w, h, labels, Face::Segoe, Mode::Overlay)
+}
+fn render_style(
+    path: &std::path::Path,
+    data: &[u8],
+    w: usize,
+    h: usize,
+    labels: &[translate::Caption],
+    face: Face,
+    mode: Mode,
+) -> usize {
+    let canvas =
+        (mode != Mode::Overlay).then(|| art::Canvas::new(&Frame::from_pixels(w, h, data, true)));
     unsafe {
         let dc = CreateCompatibleDC(null_mut());
         let mut pixels = null_mut();
@@ -701,7 +767,7 @@ fn render(
         let old = SelectObject(dc, bitmap);
         let image = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), w * h * 4);
         image.copy_from_slice(data);
-        let shown = draw::captions(dc, labels, w as _, h as _);
+        let shown = draw::paint_dialogue(dc, labels, w as _, h as _, face, mode, canvas.as_ref());
         GdiFlush();
         let mut bytes = Vec::new();
         bytes.extend(b"BM");

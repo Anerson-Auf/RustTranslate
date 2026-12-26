@@ -1,10 +1,11 @@
 #![windows_subsystem = "windows"]
+mod art;
 mod chapter;
 mod draw;
 mod local;
 mod locale;
 mod stamp;
-use locale::{Provider, Target, tr};
+use locale::{Face, Mode, Provider, Target, tr};
 mod ocr;
 mod qwen;
 mod regions;
@@ -107,6 +108,7 @@ impl App {
         }
         edit(|v| {
             v.captions.clear();
+            v.canvas = None;
             v.note.clear()
         });
     }
@@ -160,11 +162,39 @@ impl App {
             SETTINGS => {
                 edit(|v| {
                     v.preferences = !v.preferences;
+                    v.typography = false;
                     v.status.clear();
                 });
                 unsafe {
                     SetFocus(GetDlgItem(self.win.main, SETTINGS as i32));
                 }
+            }
+            APPEARANCE => {
+                edit(|v| {
+                    v.typography = !v.typography;
+                    v.status.clear();
+                });
+            }
+            30..=35 => {
+                let mode_changed = id <= 32 && view(|v| v.settings.mode != Mode::ALL[id - 30]);
+                if mode_changed {
+                    self.clear();
+                }
+                edit(|v| {
+                    v.status.clear();
+                    if id <= 32 {
+                        v.settings.mode = Mode::ALL[id - 30];
+                    } else {
+                        v.settings.font = Face::ALL[id - 33];
+                    }
+                    if v.settings.save().is_err() {
+                        v.status = tr(
+                            "Could not save your settings",
+                            "Не удалось сохранить настройки",
+                        )
+                        .into();
+                    }
+                });
             }
             DOWNLOAD if self.download.is_none() => {
                 let s = view(|v| v.settings);
@@ -251,7 +281,10 @@ impl App {
                         "Download the language pack to start",
                         "Для начала скачайте языковой пакет",
                     ));
-                    edit(|v| v.preferences = true);
+                    edit(|v| {
+                        v.preferences = true;
+                        v.typography = false;
+                    });
                     self.win.refresh();
                     unsafe {
                         SetFocus(GetDlgItem(self.win.main, DOWNLOAD as _));
@@ -264,6 +297,7 @@ impl App {
                 self.picking = Some(false);
                 edit(|v| {
                     v.preferences = false;
+                    v.typography = false;
                     v.active = false;
                     v.paused = false;
                     v.drag = None;
@@ -567,6 +601,8 @@ impl App {
                     lang: view(|v| LANGS[v.settings.source]),
                     target: view(|v| v.settings.target),
                 };
+                let canvas = (view(|v| v.settings.mode) != Mode::Overlay)
+                    .then(|| art::Canvas::new(&job.frame));
                 if read.change.force {
                     self.worker.reread(self.epoch);
                 }
@@ -576,6 +612,7 @@ impl App {
                 read.change.force = false;
                 read.submitted = Some(current.stamp);
                 edit(|v| {
+                    v.canvas = canvas;
                     v.note = if v.settings.provider == Provider::Qwen && self.worker.starting_gpu()
                     {
                         tr(
@@ -706,7 +743,9 @@ impl App {
                     WM_TIMER if msg.hwnd == main => self.tick(),
                     ACTION | WM_HOTKEY => self.action(msg.wParam),
                     WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize => {
-                        if view(|v| v.preferences) {
+                        if view(|v| v.preferences && v.typography) {
+                            self.action(APPEARANCE)
+                        } else if view(|v| v.preferences) {
                             self.action(SETTINGS)
                         } else {
                             self.stop(tr("Translation stopped", "Перевод остановлен"))

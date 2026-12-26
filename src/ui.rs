@@ -27,15 +27,18 @@ pub const UPDATE: usize = 13;
 pub const SETTINGS: usize = 14;
 pub const DOWNLOAD: usize = 27;
 pub const QWEN: usize = 28;
+pub const APPEARANCE: usize = 29;
 pub const REREAD: usize = 38;
 pub const NEW_CHAPTER: usize = 39;
 pub const ACTION: u32 = WM_APP + 1;
-use crate::locale::{Provider, Settings, Target, tr};
+use crate::locale::{Face, Mode, Provider, Settings, Target, tr};
 
 pub struct View {
     pub settings: Settings,
     pub downloading: Option<u64>,
     pub preferences: bool,
+    pub typography: bool,
+    pub canvas: Option<crate::art::Canvas>,
     pub status: String,
     pub note: String,
     pub captions: Vec<Caption>,
@@ -65,6 +68,8 @@ impl View {
     pub fn selected(&self, id: usize) -> bool {
         match id {
             1..=4 => id == self.settings.source + 1,
+            30..=32 => self.settings.mode == Mode::ALL[id - 30],
+            33..=35 => self.settings.font == Face::ALL[id - 33],
             20..=22 => id == self.settings.interface + 20,
             23 => self.settings.target == Target::English,
             24 => self.settings.target == Target::Russian,
@@ -76,7 +81,7 @@ impl View {
     }
 }
 thread_local! {
-    static VIEW:RefCell<View>=RefCell::new(View{settings:Settings::load(),downloading:None,preferences:false,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
+    static VIEW:RefCell<View>=RefCell::new(View{settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
 }
 pub fn edit(f: impl FnOnce(&mut View)) {
     VIEW.with_borrow_mut(f)
@@ -109,6 +114,12 @@ fn title(id: usize, v: &View) -> String {
         STOP => tr("Stop    Ctrl + Alt + X", "Стоп    Ctrl + Alt + X"),
         UPDATE if v.update.is_empty() => tr("Check for updates", "Проверить обновления"),
         UPDATE => return v.update.clone(),
+        APPEARANCE if v.typography => tr("Back", "Назад"),
+        APPEARANCE => tr("Reading", "Чтение"),
+        30..=32 => Mode::ALL[id - 30].name(),
+        33..=35 => Face::ALL[id - 33].name(),
+        NEW_CHAPTER => tr("New chapter   Ctrl+Alt+N", "Новая глава   Ctrl+Alt+N"),
+        REREAD => tr("Retry   Ctrl+Alt+R", "Повторить   Ctrl+Alt+R"),
         SETTINGS if v.preferences => tr("Done", "Готово"),
         SETTINGS => tr("Settings", "Настройки"),
         20 => tr("System", "Система"),
@@ -166,7 +177,9 @@ fn title(id: usize, v: &View) -> String {
 fn panel(dc: HDC) {
     fill(dc, box_at(0, 0, 462, 408), BASE);
     view(|v| {
-        let heading = if v.preferences {
+        let heading = if v.preferences && v.typography {
+            tr("Reading", "Чтение")
+        } else if v.preferences {
             tr("Settings", "Настройки")
         } else if v.settings.target == Target::Russian {
             tr("Translate into Russian", "Перевод на русский")
@@ -182,7 +195,78 @@ fn panel(dc: HDC) {
             true,
             false,
         );
-        if v.preferences {
+        if v.preferences && v.typography {
+            label(
+                dc,
+                box_at(23, 49, 410, 22),
+                tr("Lettering", "Оформление текста"),
+                px(14),
+                LILAC,
+                true,
+                false,
+            );
+            let message = match v.settings.mode {
+                Mode::Clean => tr(
+                    "Restore the background and outline the translation.",
+                    "Восстанавливает фон и добавляет обводку букв.",
+                ),
+                Mode::Native => tr(
+                    "Fit each line to the shape of the speech bubble.",
+                    "Подстраивает строки под форму облачка.",
+                ),
+                Mode::Overlay => tr(
+                    "Solid captions for fast, high-contrast reading.",
+                    "Контрастная подложка для быстрого чтения.",
+                ),
+            };
+            label(
+                dc,
+                box_at(23, 113, 417, 22),
+                message,
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 142, 417, 22),
+                tr("Dialogue font", "Шрифт реплик"),
+                px(14),
+                LILAC,
+                true,
+                false,
+            );
+            let sample = box_at(22, 213, 418, 47);
+            rounded(dc, sample, color(0xf2effa), px(16));
+            sample_text(
+                dc,
+                sample,
+                v.settings.font,
+                px(19),
+                if v.settings.target == Target::Russian {
+                    "Подожди меня!"
+                } else {
+                    "Wait for me!"
+                },
+            );
+            label(
+                dc,
+                box_at(23, 266, 416, 33),
+                if v.status.is_empty() {
+                    tr(
+                        "Start a new chapter to clear remembered dialogue.",
+                        "Новая глава очищает память предыдущих реплик.",
+                    )
+                } else {
+                    &v.status
+                },
+                px(13),
+                MUTED,
+                false,
+                false,
+            );
+        } else if v.preferences {
             label(
                 dc,
                 box_at(23, 49, 410, 22),
@@ -534,7 +618,15 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
                 );
             }
         } else {
-            let shown = captions(dc, &v.captions, w, h);
+            let shown = paint_dialogue(
+                dc,
+                &v.captions,
+                w,
+                h,
+                v.settings.font,
+                v.settings.mode,
+                v.canvas.as_ref(),
+            );
             let width = px(415).min(w - 8);
             let banner = Area {
                 x: 4,
@@ -705,6 +797,15 @@ impl Windows {
             );
             for (id, x, y, w, h) in [
                 (SETTINGS, 330, 14, 110, 31),
+                (APPEARANCE, 214, 14, 108, 31),
+                (30, 22, 74, 134, 36),
+                (31, 164, 74, 134, 36),
+                (32, 306, 74, 134, 36),
+                (33, 22, 167, 134, 36),
+                (34, 164, 167, 134, 36),
+                (35, 306, 167, 134, 36),
+                (NEW_CHAPTER, 22, 305, 205, 38),
+                (REREAD, 235, 305, 205, 38),
                 (1, 22, 112, 205, 38),
                 (2, 235, 112, 205, 38),
                 (3, 22, 158, 205, 38),
@@ -752,13 +853,42 @@ impl Windows {
     pub fn refresh(&self) {
         unsafe {
             for id in [
-                1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE, SETTINGS, 20, 21, 22, 23, 24, 25, QWEN,
-                26, DOWNLOAD,
+                1,
+                2,
+                3,
+                4,
+                SELECT,
+                PAUSE,
+                STOP,
+                UPDATE,
+                SETTINGS,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                QWEN,
+                26,
+                DOWNLOAD,
+                APPEARANCE,
+                30,
+                31,
+                32,
+                33,
+                34,
+                35,
+                NEW_CHAPTER,
+                REREAD,
             ] {
                 let button = GetDlgItem(self.main, id as i32);
                 let show = view(|v| match id {
+                    APPEARANCE => v.preferences,
+                    30..=35 | NEW_CHAPTER | REREAD => v.preferences && v.typography,
+                    20..=26 | QWEN => v.preferences && !v.typography,
                     DOWNLOAD => {
                         v.preferences
+                            && !v.typography
                             && (v.settings.provider != Provider::MyMemory
                                 || v.downloading.is_some())
                     }
@@ -768,7 +898,7 @@ impl Windows {
                 ShowWindow(button, if show { SW_SHOWNA } else { SW_HIDE });
                 let name = view(|v| title(id, v));
                 SetWindowTextW(button, wide(&name).as_ptr());
-                if id == PAUSE || id == STOP {
+                if matches!(id, PAUSE | STOP | REREAD) {
                     EnableWindow(button, view(|v| v.active) as _);
                 }
                 if id == DOWNLOAD {

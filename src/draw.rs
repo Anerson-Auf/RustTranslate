@@ -1,12 +1,10 @@
 use crate::{
+    locale::{Face, Mode},
     regions::{Area, Frame},
     translate::Caption,
 };
 use std::ptr::{null, null_mut};
-use windows_sys::{
-    Win32::{Foundation::*, Graphics::Gdi::*},
-    core::w,
-};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -46,7 +44,7 @@ pub fn rounded(dc: HDC, r: RECT, c: u32, radius: i32) {
         DeleteObject(brush);
     }
 }
-fn font<T>(dc: HDC, size: i32, bold: bool, f: impl FnOnce() -> T) -> T {
+fn font<T>(dc: HDC, face: Face, size: i32, bold: bool, f: impl FnOnce() -> T) -> T {
     unsafe {
         let handle = CreateFontW(
             -size,
@@ -62,7 +60,7 @@ fn font<T>(dc: HDC, size: i32, bold: bool, f: impl FnOnce() -> T) -> T {
             0,
             ANTIALIASED_QUALITY as _,
             0,
-            w!("Segoe UI"),
+            wide(face.name()).as_ptr(),
         );
         let prev = SelectObject(dc, handle);
         SetBkMode(dc, TRANSPARENT as _);
@@ -73,7 +71,7 @@ fn font<T>(dc: HDC, size: i32, bold: bool, f: impl FnOnce() -> T) -> T {
     }
 }
 pub fn label(dc: HDC, mut r: RECT, s: &str, size: i32, c: u32, bold: bool, center: bool) {
-    font(dc, size, bold, || unsafe {
+    font(dc, Face::Segoe, size, bold, || unsafe {
         SetTextColor(dc, c);
         DrawTextW(
             dc,
@@ -85,6 +83,19 @@ pub fn label(dc: HDC, mut r: RECT, s: &str, size: i32, c: u32, bold: bool, cente
                 | DT_VCENTER
                 | DT_END_ELLIPSIS
                 | if center { DT_CENTER } else { DT_LEFT },
+        );
+    });
+}
+
+pub fn sample_text(dc: HDC, mut area: RECT, face: Face, size: i32, text: &str) {
+    font(dc, face, size, true, || unsafe {
+        SetTextColor(dc, BASE);
+        DrawTextW(
+            dc,
+            wide(text).as_ptr(),
+            -1,
+            &mut area,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     });
 }
@@ -123,13 +134,14 @@ fn wrap(dc: HDC, text: &str, max_width: i32) -> Option<Vec<String>> {
 struct Layout {
     area: Area,
     lines: Vec<String>,
+    centers: Vec<i32>,
     size: i32,
     step: i32,
     expanded: bool,
     bold: bool,
 }
 
-fn layout(dc: HDC, cap: &Caption, w: i32, h: i32, reserved: &[Area]) -> Option<Layout> {
+fn layout(dc: HDC, cap: &Caption, face: Face, w: i32, h: i32, reserved: &[Area]) -> Option<Layout> {
     use crate::scan::Style;
     let a = cap.rect;
     let (limit, pad) = match cap.style {
@@ -139,7 +151,7 @@ fn layout(dc: HDC, cap: &Caption, w: i32, h: i32, reserved: &[Area]) -> Option<L
     };
     for size in (15..=limit).rev() {
         let bold = cap.style != Style::Bubble || cap.text.chars().count() < 36;
-        let fit = font(dc, size, bold, || {
+        let fit = font(dc, face, size, bold, || {
             let mut metric = TEXTMETRICW::default();
             unsafe {
                 GetTextMetricsW(dc, &mut metric);
@@ -148,6 +160,7 @@ fn layout(dc: HDC, cap: &Caption, w: i32, h: i32, reserved: &[Area]) -> Option<L
             let make = |area: Area, lines: Vec<String>, expanded: bool| Layout {
                 area,
                 lines,
+                centers: Vec::new(),
                 size,
                 step,
                 expanded,
@@ -223,7 +236,103 @@ fn layout(dc: HDC, cap: &Caption, w: i32, h: i32, reserved: &[Area]) -> Option<L
     None
 }
 
+fn shaped(
+    dc: HDC,
+    cap: &Caption,
+    face: Face,
+    canvas: &crate::art::Canvas,
+    reserved: &[Area],
+) -> Option<Layout> {
+    let rows = canvas.interior(cap);
+    let words: Vec<_> = cap.text.split_whitespace().collect();
+    let bold = cap.text.chars().count() < 36;
+    for size in (15..=22).rev() {
+        let plan = font(dc, face, size, bold, || {
+            let mut metric = TEXTMETRICW::default();
+            unsafe {
+                GetTextMetricsW(dc, &mut metric);
+            }
+            let step = metric.tmHeight.max(1) as usize;
+            let widths: Vec<_> = words.iter().map(|s| width(dc, s)).collect();
+            let gap = width(dc, " ");
+            for count in 1..=words.len().min(rows.len().saturating_sub(4) / step) {
+                let top = (rows.len() - count * step) / 2;
+                let mut lines = Vec::new();
+                let mut centers = Vec::new();
+                let mut start = 0;
+                let mut bounds = None::<Area>;
+                for line in 0..count {
+                    let first = top + line * step;
+                    let strip = &rows[first..first + step];
+                    let l = strip.iter().map(|r| r.1).max()?;
+                    let r = strip.iter().map(|r| r.2).min()?;
+                    let mut end = start;
+                    let mut len = 0;
+                    while end < words.len() - (count - line - 1) {
+                        let next = len + widths[end] + if end > start { gap } else { 0 };
+                        if next > r - l {
+                            break;
+                        }
+                        len = next;
+                        end += 1;
+                    }
+                    if end == start {
+                        break;
+                    }
+                    let text = words[start..end].join(" ");
+                    let actual = width(dc, &text);
+                    if actual > r - l {
+                        break;
+                    }
+                    let area = Area {
+                        x: (l + r - actual) / 2,
+                        y: strip[0].0,
+                        w: actual,
+                        h: step as i32,
+                    };
+                    if reserved.iter().any(|a| area.overlaps(*a)) {
+                        break;
+                    }
+                    bounds = Some(bounds.map_or(area, |b| b.union(area)));
+                    centers.push((l + r) / 2);
+                    lines.push(text);
+                    start = end;
+                }
+                if start == words.len() {
+                    return Some(Layout {
+                        area: bounds?,
+                        lines,
+                        centers,
+                        size,
+                        step: step as i32,
+                        bold,
+                        expanded: false,
+                    });
+                }
+            }
+            None
+        });
+        if plan.is_some() {
+            return plan;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
 pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
+    paint_dialogue(dc, items, w, h, Face::Segoe, Mode::Overlay, None)
+}
+
+pub fn paint_dialogue(
+    dc: HDC,
+    items: &[Caption],
+    w: i32,
+    h: i32,
+    face: Face,
+    mode: Mode,
+    canvas: Option<&crate::art::Canvas>,
+) -> usize {
     use crate::scan::Style;
     let mut occupied = Vec::new();
     let mut shown = 0;
@@ -235,7 +344,10 @@ pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
                 reserved.push(other.ink);
             }
         }
-        let Some(plan) = layout(dc, cap, w, h, &reserved) else {
+        let fit = canvas
+            .filter(|_| mode != Mode::Overlay && cap.style == Style::Bubble)
+            .and_then(|source| shaped(dc, cap, face, source, &reserved));
+        let Some(plan) = fit.or_else(|| layout(dc, cap, face, w, h, &reserved)) else {
             occupied.push(cap.ink);
             continue;
         };
@@ -250,39 +362,110 @@ pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
             Style::Title => (color(0xffe6a3), color(0x211c22)),
             Style::Label => (WHITE, BASE),
         };
-        match cap.style {
-            Style::Bubble => {
-                fill(dc, rect(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2), bg);
-                if plan.expanded {
-                    rounded(dc, rect(a.x - 1, a.y - 1, a.w + 2, a.h + 2), fg, 19);
+        let native = !plan.centers.is_empty();
+        let cleaned = canvas
+            .filter(|_| mode == Mode::Clean)
+            .and_then(|c| c.erase(dc, cap));
+        let fg = if let Some(light) = cleaned {
+            if light { 0x101010 } else { 0xffffff }
+        } else {
+            match cap.style {
+                Style::Bubble => {
+                    fill(dc, rect(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2), bg);
+                    if plan.expanded {
+                        rounded(dc, rect(a.x - 1, a.y - 1, a.w + 2, a.h + 2), fg, 19);
+                    }
                 }
+                Style::Band(c) => fill(dc, rect(ink.x, ink.y + 2, ink.w, ink.h - 4), c),
+                _ => {}
             }
-            Style::Band(c) => fill(dc, rect(ink.x, ink.y + 2, ink.w, ink.h - 4), c),
-            _ => {}
-        }
-        rounded(
-            dc,
-            rect(a.x, a.y, a.w, a.h),
-            bg,
-            if cap.style == Style::Bubble { 18 } else { 10 },
-        );
-        font(dc, plan.size, plan.bold, || unsafe {
-            SetTextColor(dc, fg);
-            let mut y = a.y + (a.h - plan.step * plan.lines.len() as i32) / 2;
-            for line in plan.lines {
-                let mut row = rect(a.x, y, a.w, plan.step);
-                DrawTextW(
+            if !native {
+                rounded(
                     dc,
-                    wide(&line).as_ptr(),
-                    -1,
-                    &mut row,
-                    DT_SINGLELINE | DT_CENTER | DT_NOPREFIX,
+                    rect(a.x, a.y, a.w, a.h),
+                    bg,
+                    if cap.style == Style::Bubble { 18 } else { 10 },
                 );
+            }
+            fg
+        };
+        font(dc, face, plan.size, plan.bold, || unsafe {
+            let mut y = a.y + (a.h - plan.step * plan.lines.len() as i32) / 2;
+            for (i, line) in plan.lines.iter().enumerate() {
+                let cx = plan.centers.get(i).copied().unwrap_or(a.x + a.w / 2);
+                let len = width(dc, line);
+                let row = rect(cx - len / 2, y, len + 1, plan.step);
+                let text = wide(line);
+                let draw = |mut bounds: RECT| {
+                    DrawTextW(
+                        dc,
+                        text.as_ptr(),
+                        -1,
+                        &mut bounds,
+                        DT_SINGLELINE | DT_CENTER | DT_NOPREFIX,
+                    );
+                };
+                if native && cleaned.is_none() {
+                    fill(dc, row, bg);
+                }
+                if cleaned.is_some() {
+                    SetTextColor(dc, if fg == 0xffffff { 0x101010 } else { 0xffffff });
+                    for (dx, dy) in [
+                        (-1, -1),
+                        (0, -1),
+                        (1, -1),
+                        (-1, 0),
+                        (1, 0),
+                        (-1, 1),
+                        (0, 1),
+                        (1, 1),
+                    ] {
+                        draw(rect(row.left + dx, row.top + dy, len + 1, plan.step));
+                    }
+                }
+                SetTextColor(dc, fg);
+                draw(row);
                 y += plan.step;
             }
         });
     }
     shown
+}
+
+#[test]
+fn native_centers_text_inside_a_curved_bubble() {
+    let mut data = vec![0; 160 * 100 * 4];
+    for y in 0..100i32 {
+        for x in 0..160i32 {
+            if (x - 80).pow(2) * 4 + (y - 50).pow(2) * 9 < 120 * 120 {
+                let i = (y * 160 + x) as usize * 4;
+                data[i..i + 3].fill(255);
+            }
+        }
+    }
+    let frame = Frame::from_pixels(160, 100, &data, true);
+    let source = crate::art::Canvas::new(&frame);
+    let ink = Area {
+        x: 70,
+        y: 35,
+        w: 20,
+        h: 30,
+    };
+    let cap = Caption {
+        ink,
+        rect: ink,
+        dark: false,
+        text: "Пора идти".into(),
+        style: crate::scan::Style::Bubble,
+    };
+    let dc = unsafe { CreateCompatibleDC(null_mut()) };
+    let plan = shaped(dc, &cap, Face::Segoe, &source, &[]).unwrap();
+    unsafe {
+        DeleteDC(dc);
+    }
+    assert!(plan.centers.iter().all(|&x| (x - 80).abs() <= 1));
+    assert_eq!(plan.lines.join(" "), cap.text);
+    assert!(plan.size >= 15 && plan.area.y >= 10 && plan.area.bottom() <= 90);
 }
 
 #[test]
@@ -312,7 +495,7 @@ fn narrow_dialogue_keeps_words_intact() {
         w: 62,
         h: 90,
     };
-    let plan = layout(dc, &cap, 540, 800, &[neighbor]).unwrap();
+    let plan = layout(dc, &cap, Face::Segoe, 540, 800, &[neighbor]).unwrap();
     unsafe {
         DeleteDC(dc);
     }

@@ -43,8 +43,44 @@ impl Provider {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    Clean,
+    Native,
+    #[default]
+    Overlay,
+}
+impl Mode {
+    pub const ALL: [Self; 3] = [Self::Clean, Self::Native, Self::Overlay];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clean => "Clean",
+            Self::Native => "Native",
+            Self::Overlay => "Overlay",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Face {
+    #[default]
+    Segoe,
+    Comic,
+    Georgia,
+}
+impl Face {
+    pub const ALL: [Self; 3] = [Self::Segoe, Self::Comic, Self::Georgia];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Segoe => "Segoe UI",
+            Self::Comic => "Comic Sans MS",
+            Self::Georgia => "Georgia",
+        }
+    }
+}
 #[derive(Clone, Copy)]
 pub struct Settings {
+    pub mode: Mode,
+    pub font: Face,
     pub provider: Provider,
     pub interface: usize,
     pub target: Target,
@@ -74,6 +110,14 @@ impl Settings {
             .filter(|n| *n < 4 && (*n != 0 || target != Target::English))
             .unwrap_or(1) as usize;
         Self {
+            mode: Mode::ALL
+                .into_iter()
+                .find(|m| Some(m.name()) == value["mode"].as_str())
+                .unwrap_or_default(),
+            font: Face::ALL
+                .into_iter()
+                .find(|m| Some(m.name()) == value["font"].as_str())
+                .unwrap_or_default(),
             provider: match value["engine"].as_str() {
                 Some("mymemory") => Provider::MyMemory,
                 Some("local") => Provider::Opus,
@@ -127,7 +171,7 @@ impl Settings {
         serde_json::to_writer_pretty(
             tmp.as_file(),
             &json!({"interface":(["system","en","ru"][self.interface]),"target":self.target.code(),"source":self.source,
-                "engine": self.provider.code()}),
+                "mode":self.mode.name(),"font":self.font.name(),"engine": self.provider.code()}),
         )?;
         tmp.persist(file)?;
         Ok(())
@@ -165,6 +209,8 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
             Provider::Opus
         };
         Settings {
+            mode: Mode::Native,
+            font: Face::Comic,
             provider,
             interface,
             source,
@@ -175,6 +221,7 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
         let value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let saved = Settings::parse(value, false);
         assert_eq!(saved.provider, provider);
+        assert_eq!((saved.mode, saved.font), (Mode::Native, Face::Comic));
         assert_eq!(
             (saved.interface, saved.source, saved.target),
             (interface, source, target)
