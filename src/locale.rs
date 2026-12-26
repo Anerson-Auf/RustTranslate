@@ -62,6 +62,9 @@ impl Settings {
         }
     }
     pub fn load() -> Self {
+        if cfg!(test) {
+            return Self::parse(Value::Null, false);
+        }
         let config = path()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -85,6 +88,10 @@ impl Settings {
             return Ok(());
         }
         let file = path().ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA"))?;
+        self.save_to(file)
+    }
+
+    fn save_to(self, file: PathBuf) -> anyhow::Result<()> {
         let root = file.parent().unwrap();
         std::fs::create_dir_all(root)?;
         let tmp = tempfile::NamedTempFile::new_in(root)?;
@@ -103,4 +110,27 @@ fn respects_explicit_language_and_rejects_bad_source() {
     assert_eq!(Settings::parse(Value::Null, false).target, Target::English);
     let s = Settings::parse(json!({"interface":"en","target":"ru","source":999}), true);
     assert_eq!((s.interface, s.target, s.source), (1, Target::Russian, 1));
+    let s = Settings::parse(json!({"source":0,"target":"en"}), true);
+    assert_eq!((s.target, s.source), (Target::English, 1));
+}
+
+#[test]
+fn language_preferences_round_trip_in_an_isolated_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("settings.json");
+    for (interface, source, target) in [(1, 0, Target::Russian), (2, 3, Target::English)] {
+        Settings {
+            interface,
+            source,
+            target,
+        }
+        .save_to(file.clone())
+        .unwrap();
+        let value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let saved = Settings::parse(value, false);
+        assert_eq!(
+            (saved.interface, saved.source, saved.target),
+            (interface, source, target)
+        );
+    }
 }

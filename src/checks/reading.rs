@@ -1,0 +1,208 @@
+use super::*;
+use crate::{scan::Style, translate::Caption};
+use std::sync::mpsc;
+
+struct Reader {
+    app: App,
+    jobs: mpsc::Receiver<Option<Job>>,
+    replies: mpsc::Sender<(u64, Progress)>,
+}
+
+impl Reader {
+    fn new() -> Self {
+        let (submit, jobs) = mpsc::sync_channel(1);
+        let (replies, events) = mpsc::channel();
+        let area = Area {
+            x: -350,
+            y: 30,
+            w: 350,
+            h: 120,
+        };
+        let app = App {
+            win: Windows {
+                main: null_mut(),
+                picker: null_mut(),
+                overlay: null_mut(),
+                desktop: area,
+            },
+            worker: Worker::from_channels(submit, events),
+            epoch: 0,
+            reading: Some(Reading {
+                area,
+                owner: null_mut(),
+                change: Change::default(),
+                submitted: None,
+                clear: None,
+            }),
+            picking: false,
+            update: update::Updater::default(),
+        };
+        Self { app, jobs, replies }
+    }
+
+    fn tick(&mut self, pixel: [u8; 4]) -> Display {
+        self.app
+            .advance(
+                |_| true,
+                |_| Some(Frame::from_pixels(192, 120, &pixel.repeat(192 * 120), false).gray),
+                |area, for_ocr| {
+                    assert_eq!(area.x, -350);
+                    Some(Snapshot::from_pixels(
+                        350,
+                        120,
+                        &pixel.repeat(350 * 120),
+                        for_ocr,
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
+    fn settle(&mut self, pixel: [u8; 4]) -> u64 {
+        assert_eq!(self.tick(pixel), Display::Hide);
+        assert_eq!(self.tick(pixel), Display::Idle);
+        assert!(self.jobs.try_recv().is_err());
+        assert_eq!(self.tick(pixel), Display::Show);
+        let job = self.jobs.try_recv().unwrap().unwrap();
+        assert_eq!(job.frame.bgr[0], pixel[..3]);
+        job.id
+    }
+
+    fn caption(&self, id: u64, text: &str) {
+        let rect = Area {
+            x: 30,
+            y: 20,
+            w: 150,
+            h: 70,
+        };
+        let cap = Caption {
+            ink: rect,
+            rect,
+            text: text.into(),
+            dark: false,
+            style: Style::Bubble,
+        };
+        self.replies.send((id, Progress::Caption(cap))).unwrap();
+    }
+}
+
+const WHITE: [u8; 4] = [255; 4];
+const BLACK: [u8; 4] = [0; 4];
+
+#[test]
+fn scroll_pause_and_focus_changes_drop_stale_captions_and_errors() {
+    let mut r = Reader::new();
+    let old = r.settle(WHITE);
+    r.caption(old, "Первая");
+    assert_eq!(r.tick(WHITE), Display::Repaint);
+    assert_eq!(view(|v| v.captions.len()), 1);
+    let next = r.settle(BLACK);
+    assert!(next > old && view(|v| v.captions.is_empty()));
+    r.caption(old, "Запоздалая");
+    r.caption(next, "Вторая");
+    r.replies
+        .send((old, Progress::Done(Err(anyhow::anyhow!("old")))))
+        .unwrap();
+    assert_eq!(r.tick(BLACK), Display::Repaint);
+    view(|v| {
+        assert_eq!(v.captions.len(), 1);
+        assert_eq!(v.captions[0].text, "Вторая");
+        assert!(v.note.is_empty());
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        assert_eq!(draw::captions(dc, &v.captions, 350, 120), 1);
+        unsafe {
+            DeleteDC(dc);
+        }
+    });
+
+    r.app.toggle_pause();
+    assert!(view(|v| v.paused
+        && v.captions.is_empty()
+        && v.note.is_empty()));
+    r.caption(next, "На паузе");
+    assert_eq!(
+        r.app.advance(|_| panic!(), |_| panic!(), |_, _| panic!()),
+        Some(Display::Idle)
+    );
+    r.app.toggle_pause();
+    let resumed = r.settle(BLACK);
+    assert!(resumed > next);
+    r.caption(resumed, "После паузы");
+    assert_eq!(r.tick(BLACK), Display::Repaint);
+    assert_eq!(view(|v| v.captions.len()), 1);
+    assert_eq!(
+        r.app.advance(|_| false, |_| panic!(), |_, _| panic!()),
+        Some(Display::Hide)
+    );
+    assert!(view(|v| v.captions.is_empty() && v.note.is_empty()));
+    r.caption(resumed, "Старое окно");
+    let returned = r.settle(BLACK);
+    assert!(returned > resumed);
+    r.replies.send((returned, Progress::Done(Ok(())))).unwrap();
+    assert_eq!(r.tick(BLACK), Display::Repaint);
+    assert!(view(|v| v.captions.is_empty() && !v.note.is_empty()));
+}
+
+#[test]
+fn identical_gray_thumbnails_do_not_authorize_an_old_reply() {
+    let mut r = Reader::new();
+    let blue = [255, 0, 0, 0];
+    let red = [0, 0, 96, 0];
+    let id = r.settle(blue);
+    r.caption(id, "Старый кадр");
+    assert_eq!(r.tick(red), Display::Hide);
+    assert!(r.app.epoch > id && view(|v| v.captions.is_empty() && v.note.is_empty()));
+    let id = r.settle(red);
+    r.caption(id, "Здесь");
+    assert_eq!(r.tick(red), Display::Repaint);
+    assert_eq!(r.tick(blue), Display::Hide);
+    assert!(view(|v| v.captions.is_empty()));
+}
+
+#[test]
+fn focus_loss_during_capture_prevents_submission_or_display() {
+    let mut r = Reader::new();
+    for submitting in [true, false] {
+        if submitting {
+            assert_eq!(r.tick(WHITE), Display::Hide);
+            assert_eq!(r.tick(WHITE), Display::Idle);
+        } else {
+            let id = r.settle(WHITE);
+            r.caption(id, "Не показывать");
+        }
+        let visible = std::cell::Cell::new(true);
+        let lost = r.app.advance(
+            |_| visible.get(),
+            |_| Some(vec![255; 192 * 120]),
+            |_, for_ocr| {
+                assert_eq!(for_ocr, submitting);
+                visible.set(false);
+                Some(Snapshot::from_pixels(
+                    350,
+                    120,
+                    &WHITE.repeat(350 * 120),
+                    for_ocr,
+                ))
+            },
+        );
+        assert_eq!(lost, Some(Display::Hide));
+        assert!(view(|v| v.captions.is_empty()));
+        assert!(r.jobs.try_recv().is_err());
+    }
+}
+
+#[test]
+fn error_note_expires_without_removing_translated_dialogue_or_resubmitting() {
+    let mut r = Reader::new();
+    let id = r.settle(WHITE);
+    r.caption(id, "Переведено");
+    r.replies
+        .send((id, Progress::Done(Err(anyhow::anyhow!("offline")))))
+        .unwrap();
+    assert_eq!(r.tick(WHITE), Display::Repaint);
+    assert!(view(|v| v.note == "offline" && v.captions.len() == 1));
+    r.app.reading.as_mut().unwrap().clear = Some(Instant::now());
+    assert_eq!(r.tick(WHITE), Display::Repaint);
+    assert!(view(|v| v.note.is_empty() && v.captions.len() == 1));
+    assert!(r.jobs.try_recv().is_err());
+}

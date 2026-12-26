@@ -44,10 +44,7 @@ pub struct View {
 impl View {
     pub fn hint(&self) -> &'static str {
         if self.paused {
-            tr(
-                "Paused · Showing the original",
-                "Пауза  ·  На экране оригинал",
-            )
+            tr("Paused. Showing the original", "Пауза. На экране оригинал")
         } else if self.active {
             tr(
                 "Switch back to your reader to continue",
@@ -315,6 +312,115 @@ pub fn selection(a: POINT, b: POINT) -> Area {
         h: (a.y - b.y).abs(),
     }
 }
+pub fn valid_size(a: Area) -> bool {
+    a.w >= 64 && a.h >= 40 && i64::from(a.w) * i64::from(a.h) <= 9_000_000
+}
+
+fn covered_by(area: Area, owner: HWND, windows: impl Iterator<Item = (HWND, Area)>) -> bool {
+    for (hwnd, bounds) in windows {
+        if hwnd == owner {
+            return area.x >= bounds.x
+                && area.y >= bounds.y
+                && area.right() <= bounds.right()
+                && area.bottom() <= bounds.bottom();
+        }
+        if area.overlaps(bounds) {
+            return false;
+        }
+    }
+    false
+}
+
+pub fn covers_area(area: Area, owner: HWND, overlay: HWND) -> bool {
+    unsafe {
+        // Walk from the top down. A narrow popup can miss all the hit-test points.
+        let windows = std::iter::successors(Some(GetTopWindow(null_mut())), |&hwnd| {
+            (!hwnd.is_null()).then(|| GetWindow(hwnd, GW_HWNDNEXT))
+        })
+        .take(1024)
+        .take_while(|hwnd| !hwnd.is_null())
+        .filter_map(|hwnd| {
+            if hwnd == overlay || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return None;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r) == 0 || r.left >= r.right || r.top >= r.bottom {
+                return None;
+            }
+            let bounds = Area {
+                x: r.left,
+                y: r.top,
+                w: r.right - r.left,
+                h: r.bottom - r.top,
+            };
+            if !bounds.overlaps(area) {
+                return None;
+            }
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as _,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as _,
+            );
+            (cloaked == 0).then_some((hwnd, bounds))
+        });
+        if !covered_by(area, owner, windows) {
+            return false;
+        }
+        for x in [area.x, area.x + area.w / 2, area.right() - 1] {
+            for y in [area.y, area.y + area.h / 2, area.bottom() - 1] {
+                if GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != owner {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+#[test]
+fn selection_must_be_contained_and_unobstructed() {
+    let owner = std::ptr::dangling_mut();
+    let other = null_mut();
+    let a = selection(POINT { x: -40, y: 120 }, POINT { x: -390, y: 0 });
+    let edge = Area {
+        x: a.right(),
+        w: 1,
+        ..a
+    };
+    assert!(covered_by(
+        a,
+        owner,
+        [(other, edge), (owner, a)].into_iter()
+    ));
+    assert!(covered_by(a, owner, [(owner, a), (other, a)].into_iter()));
+    for (offset, w) in [(0, 1), (27, 23), (349, 1)] {
+        let popup = Area {
+            x: a.x + offset,
+            w,
+            ..a
+        };
+        assert!(!covered_by(
+            a,
+            owner,
+            [(other, popup), (owner, a)].into_iter()
+        ));
+    }
+    let shifted = Area { x: a.x + 1, ..a };
+    assert!(!covered_by(a, owner, [(owner, shifted)].into_iter()));
+    assert!(!covered_by(a, owner, std::iter::empty()));
+    for (w, h, expected) in [
+        (63, 40, false),
+        (64, 39, false),
+        (64, 40, true),
+        (3000, 3000, true),
+        (3001, 3000, false),
+        (65536, 65536, false),
+    ] {
+        assert_eq!(valid_size(Area { w, h, ..a }), expected);
+    }
+}
+
 fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
     fill(dc, rect(0, 0, w, h), if selecting { BASE } else { KEY });
     view(|v| {
@@ -334,8 +440,8 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
                     dc,
                     rect(0, px(42), w, px(50)),
                     tr(
-                        "Drag to select a page    ·    Esc to cancel",
-                        "Выделите страницу мышью    ·    Esc для отмены",
+                        "Drag to select a page. Esc to cancel",
+                        "Выделите страницу мышью. Esc для отмены",
                     ),
                     px(24),
                     WHITE,
@@ -345,13 +451,25 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
             }
         } else {
             let shown = captions(dc, &v.captions, w, h);
-            let note = if shown < v.captions.len() && v.note.is_empty() {
+            let width = px(415).min(w - 8);
+            let banner = Area {
+                x: 4,
+                y: 4,
+                w: width,
+                h: px(32),
+            };
+            let note = if shown < v.captions.len()
+                && v.note.is_empty()
+                && !v
+                    .captions
+                    .iter()
+                    .any(|c| c.ink.overlaps(banner) || c.rect.overlaps(banner))
+            {
                 tr("Zoom in on the page", "Увеличьте масштаб страницы")
             } else {
                 &v.note
             };
             if !note.is_empty() {
-                let width = px(415).min(w - 8);
                 rounded(dc, rect(4, 4, width, px(32)), BASE, px(12));
                 label(
                     dc,

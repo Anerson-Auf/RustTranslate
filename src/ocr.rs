@@ -5,6 +5,8 @@ use libloading::os::windows::{
 };
 use std::ffi::{CStr, CString, c_char, c_void};
 
+pub const REPLY_PUNCTUATION: [char; 8] = ['。', '！', '!', '?', '？', '…', '.', '・'];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     English,
@@ -36,6 +38,17 @@ impl Language {
             _ => matches!(c,'ぁ'..='ヿ'|'一'..='龯'),
         }
     }
+    pub fn valid_text(self, text: &str, chars_per_letter: usize) -> bool {
+        if text.len() > 500 {
+            return false;
+        }
+        if self.code() == "ja" && text != "え" && text.trim_end_matches(REPLY_PUNCTUATION) == "え"
+        {
+            return true;
+        }
+        let letters = text.chars().filter(|&c| self.accepts(c)).count();
+        letters >= 2 && letters * chars_per_letter >= text.chars().count()
+    }
 }
 
 type Api = *mut c_void;
@@ -57,7 +70,11 @@ impl Engine {
         } else {
             std::env::current_exe()?.with_file_name("runtime")
         };
-        let data = CString::new(path.join("tessdata").to_string_lossy().as_bytes())?;
+        Self::load(lang, &path, &path.join("tessdata"))
+    }
+
+    fn load(lang: Language, path: &std::path::Path, models: &std::path::Path) -> Result<Self> {
+        let data = CString::new(models.to_string_lossy().as_bytes())?;
         unsafe {
             let dll = Library::load_with_flags(
                 path.join("tesseract50.dll"),
@@ -89,8 +106,11 @@ impl Engine {
         }
     }
 
-    pub fn recognize(&self, frame: &Frame) -> Option<String> {
-        assert_eq!(frame.gray.len(), frame.w * frame.h);
+    pub fn recognize(&self, frame: &Frame) -> Result<Option<String>> {
+        ensure!(
+            frame.w != 0 && frame.h != 0 && frame.w.checked_mul(frame.h) == Some(frame.gray.len()),
+            "Invalid OCR input"
+        );
         unsafe {
             (self.image)(
                 self.api,
@@ -101,13 +121,11 @@ impl Engine {
                 frame.w as _,
             );
             let raw = (self.read)(self.api);
-            if raw.is_null() {
-                return None;
-            }
-            let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
+            ensure!(!raw.is_null(), "Tesseract failed to read the image");
+            let text = CStr::from_ptr(raw).to_str().map(str::to_owned);
             (self.free)(raw);
             let score = (self.confidence)(self.api);
-            let text = text
+            let text = text?
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(if self.lang.code() == "ja" { "" } else { " " });
@@ -130,12 +148,7 @@ impl Engine {
             } else {
                 text
             };
-            let letters = text.chars().filter(|&c| self.lang.accepts(c)).count();
-            (score >= 45
-                && letters >= 2
-                && letters * 4 >= text.chars().count()
-                && text.len() <= 500)
-                .then_some(text)
+            Ok((score >= 45 && self.lang.valid_text(&text, 4)).then_some(text))
         }
     }
 }
@@ -145,6 +158,29 @@ impl Drop for Engine {
             unsafe { (self.delete)(self.api) }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn loads_a_model_from_a_unicode_directory() {
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let models = tempfile::Builder::new()
+        .prefix("Модели 日本語 ")
+        .tempdir()
+        .unwrap();
+    std::fs::copy(
+        runtime.join("tessdata/eng.traineddata"),
+        models.path().join("eng.traineddata"),
+    )
+    .unwrap();
+    let engine = Engine::load(Language::English, &runtime, models.path()).unwrap();
+    let frame = Frame {
+        w: 350,
+        h: 120,
+        gray: include_bytes!("../tests/fixtures/en.gray").to_vec(),
+        bgr: Vec::new(),
+    };
+    assert!(engine.recognize(&frame).unwrap().unwrap().contains("WAIT"));
 }
 
 #[cfg(test)]
@@ -166,7 +202,7 @@ fn manga() {
         let bubbles = frame.bubbles();
         let mut count = 0;
         for b in &bubbles {
-            if let Some(text) = engine.recognize(&frame.crop(b)) {
+            if let Some(text) = engine.recognize(&frame.crop(b)).unwrap() {
                 println!("{n} {:?} {text}", b.ink);
                 count += 1;
             }

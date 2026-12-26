@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -52,7 +52,23 @@ struct Page {
 }
 
 impl Worker {
+    #[cfg(test)]
+    pub fn from_channels(
+        jobs: mpsc::SyncSender<Option<Job>>,
+        events: mpsc::Receiver<(u64, Progress)>,
+    ) -> Self {
+        Self {
+            jobs: Some(jobs),
+            threads: Vec::new(),
+            events,
+            epoch: Epoch::default(),
+        }
+    }
+
     pub fn spawn() -> Self {
+        Self::start(Translator::new())
+    }
+    fn start(mut translator: Translator) -> Self {
         let (jobs, rx) = mpsc::sync_channel::<Option<Job>>(1);
         let (tx, events) = mpsc::channel();
         let (pages, ready) = mpsc::channel::<Page>();
@@ -83,12 +99,12 @@ impl Worker {
                             captions,
                         });
                     }
-                    Err(e) => {
+                    Err(e) if active() => {
                         let _ = errors.send((
                             job.id,
                             Progress::Done(Err(e.context(tr(
-                                "OCR unavailable. Reinstall RustTranslate",
-                                "OCR недоступен. Переустановите RustTranslate",
+                                "OCR failed. Pause and resume to retry",
+                                "Сбой OCR. Поставьте на паузу и продолжите",
                             )))),
                         ));
                     }
@@ -98,7 +114,6 @@ impl Worker {
         });
         let current = epoch.clone();
         let network = std::thread::spawn(move || {
-            let mut translator = Translator::new();
             for page in ready {
                 let active = || current.load(Ordering::Relaxed) == page.id;
                 if !active() {
@@ -122,6 +137,9 @@ impl Worker {
     pub fn cancel(&self) -> u64 {
         self.epoch.fetch_add(1, Ordering::Relaxed) + 1
     }
+    pub fn stopped(&self) -> bool {
+        self.threads.iter().any(|t| t.is_finished())
+    }
     pub fn prepare(&self) {
         if let Some(sender) = &self.jobs {
             let _ = sender.try_send(None);
@@ -143,10 +161,28 @@ impl Drop for Worker {
     }
 }
 
+type CacheKey = (&'static str, Target, String);
+
 struct Translator {
     http: ureq::Agent,
-    cache: HashMap<(&'static str, Target, String), String>,
+    endpoint: String,
+    cache: HashMap<CacheKey, String>,
+    order: VecDeque<CacheKey>,
 }
+
+#[derive(Debug)]
+struct InvalidLine;
+
+impl std::fmt::Display for InvalidLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(tr(
+            "Could not translate some lines",
+            "Не удалось перевести часть реплик",
+        ))
+    }
+}
+impl std::error::Error for InvalidLine {}
+
 fn unpack(text: &str, count: usize) -> Option<Vec<String>> {
     let mut parts = text.split('⟦');
     if !parts.next()?.trim().is_empty() {
@@ -169,7 +205,7 @@ pub(crate) fn short_reply(lang: Language, target: Target, text: &str) -> Option<
     if lang.code() != "ja" {
         return None;
     }
-    let stem = text.trim_end_matches(['。', '！', '!', '?', '？', '…', '.', '・']);
+    let stem = text.trim_end_matches(crate::ocr::REPLY_PUNCTUATION);
     let ending = &text[stem.len()..];
     let (en, ru) = match stem {
         "はい" => ("Yes", "Да"),
@@ -206,8 +242,20 @@ impl Translator {
             .build();
         Self {
             http: config.into(),
+            endpoint: "https://api.mymemory.translated.net/get".into(),
             cache: HashMap::new(),
+            order: VecDeque::new(),
         }
+    }
+
+    fn remember(&mut self, key: CacheKey, text: String) {
+        if self.order.len() == 1024
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.cache.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.cache.insert(key, text);
     }
 
     fn translate(
@@ -224,6 +272,9 @@ impl Translator {
             translated
         };
         for c in &page.captions {
+            if !active() {
+                return Ok(());
+            }
             if let Some(text) = short_reply(page.lang, page.target, &c.text) {
                 emit(deliver(c, &text))
             } else if let Some(text) = self.cache.get(&key(&c.text)) {
@@ -233,6 +284,7 @@ impl Translator {
             }
         }
         let mut start = 0;
+        let mut missed = false;
         while start < pending.len() && active() {
             let mut query = String::new();
             let mut end = start;
@@ -246,8 +298,11 @@ impl Translator {
             }
             end = end.max(start + 1);
             let batch = if end - start > 1 {
-                let translated = self.request(page.lang, page.target, query.trim_end())?;
-                unpack(&translated, end - start)
+                match self.request(page.lang, page.target, query.trim_end()) {
+                    Ok(text) => unpack(&text, end - start),
+                    Err(e) if e.is::<InvalidLine>() => None,
+                    Err(e) => return Err(e),
+                }
             } else {
                 None
             };
@@ -257,27 +312,36 @@ impl Translator {
                 }
                 let text = match &batch {
                     Some(lines) => lines[i].clone(),
-                    None => self.request(page.lang, page.target, original)?,
+                    None => match self.request(page.lang, page.target, original) {
+                        Ok(text) => text,
+                        Err(e) if e.is::<InvalidLine>() => {
+                            missed = true;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    },
                 };
-                if self.cache.len() >= 1024 {
-                    self.cache.clear()
+                if !active() {
+                    return Ok(());
                 }
-                self.cache.insert(key(original), text.clone());
-                if active() {
-                    for c in page.captions.iter().filter(|c| c.text == *original) {
-                        emit(deliver(c, &text));
+                self.remember(key(original), text.clone());
+                for c in page.captions.iter().filter(|c| c.text == *original) {
+                    if !active() {
+                        return Ok(());
                     }
+                    emit(deliver(c, &text));
                 }
             }
             start = end;
         }
+        ensure!(!missed, InvalidLine);
         Ok(())
     }
 
     fn request(&self, lang: Language, target: Target, original: &str) -> Result<String> {
         let mut response = self
             .http
-            .get("https://api.mymemory.translated.net/get")
+            .get(self.endpoint.as_str())
             .query("langpair", format!("{}|{}", lang.code(), target.code()))
             .query("q", original)
             .call()
@@ -291,6 +355,10 @@ impl Translator {
                 "Лимит MyMemory исчерпан. Попробуйте завтра"
             ))
         }
+        ensure!(
+            !matches!(response.status().as_u16(), 400 | 413 | 422),
+            InvalidLine
+        );
         ensure!(
             response.status().is_success(),
             tr(
@@ -314,14 +382,19 @@ impl Translator {
 fn parse(body: &[u8]) -> Result<String> {
     let data: Value = serde_json::from_slice(body)
         .context(tr("Invalid MyMemory response", "Неверный ответ MyMemory"))?;
-    if data["quotaFinished"] == true || data["responseStatus"] == 429 {
+    let status = &data["responseStatus"];
+    if data["quotaFinished"] == true || status == 429 || status == "429" {
         bail!(tr(
             "Daily limit reached. Try again tomorrow",
             "Лимит MyMemory исчерпан. Попробуйте завтра"
         ))
     }
     ensure!(
-        data["responseStatus"] == 200,
+        !matches!(status.as_u64(), Some(400 | 413 | 422)),
+        InvalidLine
+    );
+    ensure!(
+        status == 200,
         tr(
             "MyMemory could not translate this line",
             "MyMemory не смог перевести реплику"
@@ -333,10 +406,7 @@ fn parse(body: &[u8]) -> Result<String> {
         .trim();
     ensure!(
         !text.is_empty() && text.len() <= 2048 && !text.contains('\0'),
-        tr(
-            "Unable to read the translation",
-            "Не удалось прочитать перевод"
-        )
+        InvalidLine
     );
     Ok(text
         .replace("&#39;", "'")
@@ -347,6 +417,244 @@ fn parse(body: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::atomic::AtomicBool,
+    };
+
+    fn stub(
+        requests: usize,
+        mut reply: impl FnMut(&str) -> (u16, String) + Send + 'static,
+    ) -> Translator {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/get", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for connection in listener.incoming().take(requests) {
+                let mut stream = connection.unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let request = lines.next().unwrap().unwrap();
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let (status, body) = reply(&request);
+                write!(stream, "HTTP/1.1 {status} Stub\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        Translator {
+            http: ureq::Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .http_status_as_error(false)
+                .build()
+                .into(),
+            endpoint,
+            ..Translator::new()
+        }
+    }
+
+    fn ok(text: &str) -> (u16, String) {
+        (
+            200,
+            serde_json::json!({"responseStatus":200,"responseData":{"translatedText":text}})
+                .to_string(),
+        )
+    }
+
+    fn page(lines: &[&str]) -> Page {
+        Page {
+            id: 1,
+            lang: Language::Japanese,
+            target: Target::Russian,
+            captions: lines
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let rect = Area {
+                        x: 100 * i as i32,
+                        y: 0,
+                        w: 90,
+                        h: 60,
+                    };
+                    Caption {
+                        ink: rect,
+                        rect,
+                        text: s.to_string(),
+                        dark: false,
+                        style: crate::scan::Style::Bubble,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn cancellation_during_request_does_not_seed_the_next_page() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let mut t = stub(2, move |_| {
+            if !flag.swap(true, Ordering::SeqCst) {
+                ok("Старая")
+            } else {
+                ok("Новая")
+            }
+        });
+        let p = page(&["待って"]);
+        let mut lines = Vec::new();
+        t.translate(
+            &p,
+            || !cancelled.load(Ordering::SeqCst),
+            |c| lines.push(c.text),
+        )
+        .unwrap();
+        assert!(lines.is_empty());
+        t.translate(&p, || true, |c| lines.push(c.text)).unwrap();
+        assert_eq!(lines, ["Новая"]);
+        t.translate(&p, || false, |_| panic!("cancelled cache hit"))
+            .unwrap();
+    }
+
+    #[test]
+    fn unreadable_line_does_not_hide_the_following_dialogue() {
+        let mut replies = [ok("broken markers"), ok(" "), ok("Дальше"), ok("Снова")].into_iter();
+        let mut t = stub(4, move |_| replies.next().unwrap());
+        let p = page(&["一番", "二番"]);
+        let mut lines = Vec::new();
+        assert!(t.translate(&p, || true, |c| lines.push(c.text)).is_err());
+        assert_eq!(lines, ["Дальше"]);
+        t.translate(&p, || true, |c| lines.push(c.text)).unwrap();
+        assert_eq!(lines, ["Дальше", "Дальше", "Снова"]);
+    }
+
+    #[test]
+    fn caches_by_language_pair_and_reuses_text_at_new_positions() {
+        let (send, requests) = mpsc::channel();
+        let mut replies = [ok("⟦1⟧ Раз\n⟦2⟧ Два"), ok("One"), ok("하나")].into_iter();
+        let mut t = stub(3, move |request| {
+            send.send(request.to_owned()).unwrap();
+            replies.next().unwrap()
+        });
+        let mut p = page(&["一番", "二番", "一番"]);
+        let mut lines = Vec::new();
+        t.translate(&p, || true, |c| lines.push((c.rect.x, c.text)))
+            .unwrap();
+        lines.sort();
+        assert_eq!(
+            lines,
+            [(0, "Раз".into()), (100, "Два".into()), (200, "Раз".into())]
+        );
+        p.captions.truncate(1);
+        p.captions[0].rect.y = 42;
+        p.lang = Language::Vertical;
+        t.translate(
+            &p,
+            || true,
+            |c| assert_eq!((c.rect.y, c.text.as_str()), (42, "Раз")),
+        )
+        .unwrap();
+        p.target = Target::English;
+        t.translate(&p, || true, |c| assert_eq!(c.text, "One"))
+            .unwrap();
+        p.lang = Language::Korean;
+        t.translate(&p, || true, |c| assert_eq!(c.text, "하나"))
+            .unwrap();
+        let queries = requests.try_iter().collect::<Vec<_>>();
+        assert_eq!(queries.len(), 3);
+        for (request, pair) in queries.iter().zip(["ja%7Cru", "ja%7Cen", "ko%7Cen"]) {
+            assert!(request.contains(pair), "{request}");
+            assert!(request.contains("&q="));
+        }
+        assert_eq!(t.cache.len(), 4);
+    }
+
+    #[test]
+    fn cache_evicts_only_the_oldest_line_at_capacity() {
+        let mut t = Translator::new();
+        let key = |n: usize| ("ja", Target::English, n.to_string());
+        for n in 0..1025 {
+            t.remember(key(n), n.to_string());
+        }
+        assert_eq!(t.cache.len(), 1024);
+        assert!(!t.cache.contains_key(&key(0)));
+        assert_eq!(t.cache[&key(1)], "1");
+        assert_eq!(t.cache[&key(1024)], "1024");
+    }
+
+    #[test]
+    fn quota_keeps_local_and_cached_replies_available() {
+        let (send, received) = mpsc::channel();
+        let mut t = stub(1, move |request| {
+            send.send(request.to_owned()).unwrap();
+            (429, String::new())
+        });
+        t.remember(("ja", Target::Russian, "一番".into()), "Первая".into());
+        let p = page(&["二番", "はい！", "一番"]);
+        let mut lines = Vec::new();
+        assert!(t.translate(&p, || true, |c| lines.push(c.text)).is_err());
+        assert_eq!(lines, ["Да!", "Первая"]);
+        let request = received.try_recv().unwrap();
+        assert!(request.contains("q=%E4%BA%8C%E7%95%AA "), "{request}");
+        assert_eq!(t.cache.len(), 1);
+        t.translate(&p, || false, |_| panic!("cancelled local reply"))
+            .unwrap();
+    }
+
+    #[test]
+    fn service_failures_stop_the_batch_without_caching_or_retrying() {
+        for reply in [
+            (429, String::new()),
+            (503, String::new()),
+            (200, r#"{"responseStatus":429}"#.into()),
+            (200, r#"{"quotaFinished":true}"#.into()),
+            (200, "bad JSON".into()),
+        ] {
+            let mut t = stub(1, move |_| reply.clone());
+            let result = t.translate(
+                &page(&["一番", "二番"]),
+                || true,
+                |_| panic!("unexpected caption"),
+            );
+            assert!(result.is_err());
+            assert!(t.cache.is_empty());
+        }
+    }
+
+    #[test]
+    fn ocr_error_finishes_the_job_and_the_worker_accepts_the_next_frame() {
+        let worker = Worker::start(stub(1, |_| ok("Жди")));
+        let submit = |gray| {
+            let id = worker.cancel();
+            assert!(worker.submit(Job {
+                id,
+                frame: Frame {
+                    gray,
+                    w: 350,
+                    h: 120,
+                    bgr: Vec::new()
+                },
+                lang: Language::English,
+                target: Target::Russian,
+            }));
+            id
+        };
+        let next = || worker.events.recv_timeout(Duration::from_secs(8)).unwrap();
+        let failed = submit(Vec::new());
+        let (id, event) = next();
+        assert_eq!(failed, id);
+        assert!(matches!(event, Progress::Done(Err(_))));
+        let new = submit(include_bytes!("../tests/fixtures/en.gray").to_vec());
+        let (id, event) = next();
+        assert_eq!(id, new);
+        assert!(matches!(event, Progress::Caption(c) if c.text == "Жди"));
+        assert!(matches!(next(), (id, Progress::Done(Ok(()))) if id == new));
+    }
+
     #[test]
     fn short_replies_keep_punctuation_and_only_match_whole_lines() {
         let ru = |s| short_reply(Language::Vertical, Target::Russian, s);
@@ -373,6 +681,15 @@ mod tests {
     fn rejects_quota_and_empty_response() {
         assert!(parse(br#"{"responseStatus":200,"quotaFinished":true}"#).is_err());
         assert!(parse(br#"{"responseStatus":200,"responseData":{}}"#).is_err());
+        assert!(
+            parse(br#"{"responseStatus":200,"responseData":{"translatedText":"a\u0000b"}}"#)
+                .is_err()
+        );
+        assert_eq!(
+            parse(br#"{"responseStatus":200,"responseData":{"translatedText":"A &amp; B"}}"#)
+                .unwrap(),
+            "A & B"
+        );
         assert!(parse(b"<html>").is_err());
     }
     #[test]

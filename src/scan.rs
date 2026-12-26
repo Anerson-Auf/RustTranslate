@@ -4,7 +4,7 @@ use crate::{
     scene::{self, Scene},
     translate::{Caption, Job},
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
@@ -26,8 +26,7 @@ pub struct Scanner {
 }
 
 fn valid(lang: Language, text: &str) -> bool {
-    let count = text.chars().filter(|&c| lang.accepts(c)).count();
-    count >= 2 && count * 3 >= text.chars().count() && text.len() <= 500
+    lang.valid_text(text, 3)
 }
 
 impl Scanner {
@@ -40,6 +39,13 @@ impl Scanner {
 
     pub fn scan(&mut self, job: &Job, active: impl Fn() -> bool) -> Result<Vec<Caption>> {
         let f = &job.frame;
+        ensure!(
+            f.w != 0
+                && f.h != 0
+                && f.w.checked_mul(f.h) == Some(f.gray.len())
+                && (f.bgr.is_empty() || f.bgr.len() == f.gray.len()),
+            "Incomplete OCR frame"
+        );
         let lang = job.lang;
         let mut hash = DefaultHasher::new();
         (lang, f.w, f.h, &f.gray, &f.bgr).hash(&mut hash);
@@ -105,7 +111,7 @@ impl Scanner {
                     bounds: clean.area(),
                     dark: false,
                 };
-                if let Some(other) = engine.recognize(&clean.crop(&b)) {
+                if let Some(other) = engine.recognize(&clean.crop(&b))? {
                     text = other
                 } else if score < 0.58 {
                     continue;
@@ -163,7 +169,7 @@ impl Scanner {
                 }
                 retries -= 1;
             }
-            if let Some(text) = engine.recognize(&f.crop(&b)) {
+            if let Some(text) = engine.recognize(&f.crop(&b))? {
                 if missed && !valid(lang, &text) {
                     continue;
                 }
@@ -206,7 +212,7 @@ impl Scanner {
                     bounds: a,
                     dark: f.is_dark(a),
                 };
-                let Some(t) = engine.recognize(&f.crop(&b)) else {
+                let Some(t) = engine.recognize(&f.crop(&b))? else {
                     continue;
                 };
                 t
@@ -242,6 +248,56 @@ impl Scanner {
         Ok(out)
     }
 }
+#[test]
+fn punctuated_short_reply_can_reach_the_local_dictionary() {
+    let lang = Language::Vertical;
+    let target = crate::locale::Target::Russian;
+    assert_eq!(
+        crate::translate::short_reply(lang, target, "え！").as_deref(),
+        Some("А!")
+    );
+    assert!(valid(lang, "え！"));
+    assert!(Language::Japanese.valid_text("え?", 4));
+    assert!(!valid(lang, "え"));
+    assert!(!valid(lang, "えa"));
+    assert!(!valid(Language::English, "A!"));
+}
+
+#[test]
+fn remembers_six_complete_scans_by_frame_and_source() {
+    let mut scanner = Scanner::default();
+    let mut job = Job {
+        id: 1,
+        frame: Frame {
+            w: 350,
+            h: 120,
+            gray: include_bytes!("../tests/fixtures/en.gray").to_vec(),
+            bgr: Vec::new(),
+        },
+        lang: Language::English,
+        target: crate::locale::Target::Russian,
+    };
+    for pixel in 0..7 {
+        job.frame.gray[0] = pixel;
+        assert!(
+            scanner
+                .scan(&job, || true)
+                .unwrap()
+                .iter()
+                .any(|c| c.text.contains("WAIT"))
+        );
+    }
+    assert_eq!(scanner.recent.len(), 6);
+    // On a miss, the cancellation guard stops recognition before it can populate the cache.
+    job.frame.gray[0] = 0;
+    assert!(scanner.scan(&job, || false).unwrap().is_empty());
+    job.frame.gray[0] = 1;
+    assert!(!scanner.scan(&job, || false).unwrap().is_empty());
+    job.lang = Language::Japanese;
+    assert!(scanner.scan(&job, || false).unwrap().is_empty());
+    assert_eq!(scanner.recent.len(), 6);
+}
+
 fn compact_dialogue(b: &Bubble) -> bool {
     let a = b.ink;
     let outer = b.bounds;

@@ -5,6 +5,8 @@ use crate::{
 };
 use windows_sys::Win32::Graphics::Gdi::*;
 
+mod reading;
+
 #[test]
 fn separates_dialogue_and_inverts_dark_bubbles() {
     let mut gray = vec![255; 220 * 100];
@@ -89,6 +91,32 @@ fn finds_saturated_ribbon_without_a_speech_bubble() {
 }
 
 #[test]
+fn vertical_japanese_from_the_fixture_glyphs() {
+    let row = include_bytes!("../tests/fixtures/ja.gray");
+    let mut gray = vec![255; 80 * 190];
+    for i in 0..5 {
+        for y in 0..30 {
+            let src = (46 + y) * 350 + 112 + i * 25;
+            let dst = (20 + i * 30 + y) * 80 + 27;
+            gray[dst..dst + 25].copy_from_slice(&row[src..src + 25]);
+        }
+    }
+    let job = Job {
+        id: 1,
+        frame: Frame {
+            gray,
+            bgr: Vec::new(),
+            w: 80,
+            h: 190,
+        },
+        lang: Language::Vertical,
+        target: Target::Russian,
+    };
+    let lines = scan::Scanner::default().scan(&job, || true).unwrap();
+    assert!(lines.iter().any(|c| c.text.contains("こん")), "{lines:?}");
+}
+
+#[test]
 fn horizontal_ocr() {
     for (lang, expected) in [
         (Language::English, "WAIT"),
@@ -106,7 +134,7 @@ fn horizontal_ocr() {
         let lines = frame
             .bubbles()
             .iter()
-            .filter_map(|b| engine.recognize(&frame.crop(b)))
+            .filter_map(|b| engine.recognize(&frame.crop(b)).unwrap())
             .collect::<Vec<_>>();
         assert!(lines.join("").contains(expected), "{lang:?} {lines:?}");
     }
@@ -206,7 +234,7 @@ fn live_overlay() {
             }
             std::thread::sleep(Duration::from_millis(145));
         }
-        assert!(app.reading.as_ref().unwrap().visible());
+        assert!(app.reading.as_ref().unwrap().visible(app.win.overlay));
         let dc = CreateCompatibleDC(null_mut());
         let old = SelectObject(dc, bitmap);
         view(|v| {

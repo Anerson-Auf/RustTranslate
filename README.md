@@ -7,10 +7,10 @@
 
 <p align="center">
   <a href="https://github.com/Anerson-Auf/RustTranslate/releases/latest"><img src="docs/download.svg" width="232" alt="Download for Windows"></a><br>
-  <sub>Windows 10 version 2004 or later · Windows 11 · x64 · Per-user installation</sub>
+  <sub>Windows 10 version 2004 or later, Windows 11, x64, per-user installation</sub>
 </p>
 
-<p align="center">English · <a href="README.ru.md">Русский</a></p>
+<p align="center">English, <a href="README.ru.md">Русский</a></p>
 
 ## Start reading
 
@@ -42,7 +42,9 @@ RustTranslate translates a small set of common Japanese replies locally. These r
 
 Other lines need an internet connection. [MyMemory](https://mymemory.translated.net/doc/spec.php) receives recognized text and the language pair. Screenshots stay on your computer. RustTranslate uses the anonymous service, which has a [usage limit](https://mymemory.translated.net/doc/usagelimits.php) of 5,000 characters a day.
 
-**Pause before switching browser tabs.** The selection follows a window and fixed screen coordinates. A different tab can occupy the same window. Keep private messages and the address bar outside the selection. If you move the reader, select the area again.
+<strong>Pause before switching browser tabs.</strong> The selection follows a window and fixed screen coordinates. A different tab can occupy the same window. Keep private messages and the address bar outside the selection. If you move the reader, select the area again.
+
+Switching away or covering the selection with another window hides the translation. When you return, RustTranslate waits for the page to settle and checks it again before showing captions. If OCR or the connection fails, pause and resume to retry. A daily limit message means you need to wait for the service quota to reset.
 
 ## Small bubbles and illustrated pages
 

@@ -225,9 +225,10 @@ fn layout(dc: HDC, cap: &Caption, w: i32, h: i32, reserved: &[Area]) -> Option<L
 
 pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
     use crate::scan::Style;
-    let mut drawn = Vec::new();
+    let mut occupied = Vec::new();
+    let mut shown = 0;
     for (i, cap) in items.iter().enumerate() {
-        let mut reserved = drawn.clone();
+        let mut reserved = occupied.clone();
         for other in &items[i + 1..] {
             reserved.push(other.rect);
             if other.style != Style::Title {
@@ -235,10 +236,12 @@ pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
             }
         }
         let Some(plan) = layout(dc, cap, w, h, &reserved) else {
+            occupied.push(cap.ink);
             continue;
         };
         let a = plan.area;
-        drawn.push(a);
+        occupied.push(a);
+        shown += 1;
         let ink = cap.ink;
         let (fg, bg) = match cap.style {
             Style::Bubble if cap.dark => (0xffffff, 0x080808),
@@ -279,7 +282,7 @@ pub fn captions(dc: HDC, items: &[Caption], w: i32, h: i32) -> usize {
             }
         });
     }
-    drawn.len()
+    shown
 }
 
 #[test]
@@ -318,7 +321,69 @@ fn narrow_dialogue_keeps_words_intact() {
     assert!(plan.area.overlaps(ink) && !plan.area.overlaps(neighbor));
 }
 
-pub fn capture(area: Area, small: bool) -> Option<Frame> {
+#[test]
+fn expanded_caption_keeps_the_untranslated_neighbor_visible() {
+    let bubble = |x, w, text| {
+        let ink = Area { x, y: 0, w, h: 64 };
+        Caption {
+            rect: ink,
+            ink,
+            text,
+            dark: false,
+            style: crate::scan::Style::Bubble,
+        }
+    };
+    let items = [
+        bubble(0, 68, "W".repeat(200)),
+        bubble(70, 30, "Привет".into()),
+    ];
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let bitmap = CreateBitmap(100, 64, 1, 32, null());
+        assert!(!dc.is_null() && !bitmap.is_null());
+        let previous = SelectObject(dc, bitmap);
+        fill(dc, rect(0, 0, 100, 64), KEY);
+        assert_eq!(captions(dc, &items[1..], 100, 64), 1);
+        let pixel = GetPixel(dc, 56, 32);
+        fill(dc, rect(0, 0, 100, 64), KEY);
+        let shown = captions(dc, &items, 100, 64);
+        let original = GetPixel(dc, 56, 32);
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        assert_ne!(pixel, KEY);
+        assert_eq!(original, KEY);
+        assert_eq!(shown, 0);
+    }
+}
+
+pub struct Snapshot {
+    pub stamp: ring::digest::Digest,
+    pub frame: Option<Frame>,
+}
+
+impl Snapshot {
+    pub fn from_pixels(w: usize, h: usize, data: &[u8], for_ocr: bool) -> Self {
+        Self {
+            stamp: ring::digest::digest(&ring::digest::SHA256, data),
+            frame: for_ocr.then(|| Frame::from_pixels(w, h, data, true)),
+        }
+    }
+}
+
+pub fn thumbnail(area: Area) -> Option<Vec<u8>> {
+    capture(area, true, |w, h, data| {
+        Frame::from_pixels(w, h, data, false).gray
+    })
+}
+
+pub fn snapshot(area: Area, for_ocr: bool) -> Option<Snapshot> {
+    capture(area, false, |w, h, data| {
+        Snapshot::from_pixels(w, h, data, for_ocr)
+    })
+}
+
+fn capture<T>(area: Area, small: bool, read: impl FnOnce(usize, usize, &[u8]) -> T) -> Option<T> {
     let w = if small { area.w.min(192) } else { area.w };
     let h = if small { area.h.min(160) } else { area.h };
     unsafe {
@@ -349,9 +414,9 @@ pub fn capture(area: Area, small: bool) -> Option<Frame> {
                 dc, 0, 0, w, h, screen, area.x, area.y, area.w, area.h, SRCCOPY,
             );
             GdiFlush();
-            if ok != 0 {
+            if ok != 0 && !prev.is_null() && !ptr.is_null() {
                 let data = std::slice::from_raw_parts(ptr.cast::<u8>(), (w * h * 4) as usize);
-                result = Some(Frame::from_pixels(w as _, h as _, data, !small));
+                result = Some(read(w as _, h as _, data));
             }
             SelectObject(dc, prev);
         }

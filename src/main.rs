@@ -9,7 +9,7 @@ mod scene;
 mod translate;
 mod ui;
 mod update;
-use draw::{capture, repaint, wide};
+use draw::{Snapshot, repaint, wide};
 use regions::Area;
 use std::{
     ptr::null_mut,
@@ -28,7 +28,7 @@ use windows_sys::{
 #[derive(Default)]
 struct Change {
     last: Vec<u8>,
-    stable: u8,
+    stable: u32,
 }
 impl Change {
     fn sample(&mut self, data: Vec<u8>) -> bool {
@@ -55,31 +55,26 @@ struct Reading {
     area: Area,
     owner: HWND,
     change: Change,
-    submitted: bool,
+    submitted: Option<ring::digest::Digest>,
     clear: Option<Instant>,
 }
 impl Reading {
-    fn visible(&self) -> bool {
+    fn visible(&self, overlay: HWND) -> bool {
         unsafe {
             if GetForegroundWindow() != self.owner || IsIconic(self.owner) != 0 {
                 return false;
             }
-            self.covers_area()
+            covers_area(self.area, self.owner, overlay)
         }
     }
-    fn covers_area(&self) -> bool {
-        unsafe {
-            let a = self.area;
-            for x in [a.x + 1, a.x + a.w / 2, a.right() - 2] {
-                for y in [a.y + 1, a.y + a.h / 2, a.bottom() - 2] {
-                    if GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != self.owner {
-                        return false;
-                    }
-                }
-            }
-            true
-        }
-    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Display {
+    Idle,
+    Hide,
+    Show,
+    Repaint,
 }
 
 struct App {
@@ -92,20 +87,30 @@ struct App {
 }
 
 impl App {
-    fn clear(&mut self) {
+    fn reset_page(&mut self, change: Change) {
         self.epoch = self.worker.cancel();
         if let Some(read) = &mut self.reading {
-            read.submitted = false;
+            read.submitted = None;
             read.clear = None;
-            read.change = Change::default();
+            read.change = change;
         }
         edit(|v| {
             v.captions.clear();
             v.note.clear()
         });
+    }
+    fn clear(&mut self) {
+        self.reset_page(Change::default());
         unsafe {
             ShowWindow(self.win.overlay, SW_HIDE);
         }
+    }
+    fn toggle_pause(&mut self) {
+        self.reset_page(Change::default());
+        edit(|v| {
+            v.paused = !v.paused;
+            v.status.clear()
+        });
     }
     fn stop(&mut self, status: &str) {
         self.clear();
@@ -211,13 +216,10 @@ impl App {
                 }
             }
             PAUSE if self.reading.is_some() => {
-                self.clear();
-                edit(|v| {
-                    v.paused = !v.paused;
-                    v.status.clear()
-                });
-                if !view(|v| v.paused) {
-                    unsafe {
+                self.toggle_pause();
+                unsafe {
+                    ShowWindow(self.win.overlay, SW_HIDE);
+                    if !view(|v| v.paused) {
                         ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
                     }
                 }
@@ -253,7 +255,7 @@ impl App {
                 let mut area = selection(from, p);
                 area.x += self.win.desktop.x;
                 area.y += self.win.desktop.y;
-                if area.w < 64 || area.h < 40 || i64::from(area.w) * i64::from(area.h) > 9_000_000 {
+                if !valid_size(area) {
                     self.stop(tr(
                         "Select at least 64 × 40 and up to 9 million pixels",
                         "Выберите от 64 × 40 до 9 млн пикселей",
@@ -280,22 +282,22 @@ impl App {
                         ));
                         return;
                     }
-                    SetForegroundWindow(owner);
                     let read = Reading {
                         area,
                         owner,
                         change: Change::default(),
-                        submitted: false,
+                        submitted: None,
                         clear: None,
                     };
                     ShowWindow(self.win.picker, SW_HIDE);
-                    if !read.covers_area() {
+                    if !covers_area(area, owner, self.win.overlay) {
                         self.stop(tr(
                             "Keep the selection inside a single window",
                             "Выделите страницу внутри одного окна",
                         ));
                         return;
                     }
+                    SetForegroundWindow(owner);
                     self.reading = Some(read);
                     SetWindowPos(
                         self.win.overlay,
@@ -336,71 +338,102 @@ impl App {
         if unsafe { IsIconic(self.win.main) } == 0 {
             self.win.hover()
         }
-        let Some(read) = &mut self.reading else {
-            return;
-        };
-        if view(|v| v.paused) {
-            return;
-        }
-        if !read.visible() {
-            if !read.change.last.is_empty() {
-                self.clear()
-            }
-            return;
-        }
-        let Some(sample) = capture(read.area, true) else {
+        if self.reading.is_some() && self.worker.stopped() {
             self.stop(tr(
-                "Unable to capture this area",
-                "Не удалось прочитать область экрана",
+                "Reading failed. Restart RustTranslate",
+                "Сбой чтения. Перезапустите RustTranslate",
             ));
             return;
-        };
-        if read.change.sample(sample.gray) {
-            self.epoch = self.worker.cancel();
-            read.submitted = false;
-            read.clear = None;
-            edit(|v| {
-                v.captions.clear();
-                v.note.clear()
-            });
-            unsafe {
-                ShowWindow(self.win.overlay, SW_HIDE);
-            }
-            return;
         }
-        if read.change.stable >= 2 && !read.submitted {
-            let Some(frame) = capture(read.area, false) else {
-                return;
-            };
-            if !read.visible() {
-                self.clear();
-                return;
+        let overlay = self.win.overlay;
+        match self.advance(
+            |read| read.visible(overlay),
+            draw::thumbnail,
+            draw::snapshot,
+        ) {
+            Some(Display::Idle) => {}
+            Some(Display::Hide) => unsafe {
+                ShowWindow(overlay, SW_HIDE);
+            },
+            Some(Display::Show) => unsafe {
+                ShowWindow(overlay, SW_SHOWNOACTIVATE);
+                repaint(overlay);
+            },
+            Some(Display::Repaint) => repaint(overlay),
+            None => self.stop(tr(
+                "Unable to capture this area",
+                "Не удалось прочитать область экрана",
+            )),
+        }
+    }
+
+    fn advance(
+        &mut self,
+        visible: impl Fn(&Reading) -> bool,
+        thumbnail: impl FnOnce(Area) -> Option<Vec<u8>>,
+        snapshot: impl FnOnce(Area, bool) -> Option<Snapshot>,
+    ) -> Option<Display> {
+        let Some(read) = &mut self.reading else {
+            return Some(Display::Idle);
+        };
+        if view(|v| v.paused) || !visible(read) {
+            if read.change.last.is_empty() {
+                return Some(Display::Idle);
             }
-            let job = Job {
-                id: self.epoch,
-                frame,
-                lang: view(|v| LANGS[v.settings.source]),
-                target: view(|v| v.settings.target),
-            };
-            if self.worker.submit(job) {
-                read.submitted = true;
+            self.reset_page(Change::default());
+            return Some(Display::Hide);
+        }
+        if read.change.sample(thumbnail(read.area)?) {
+            let change = std::mem::take(&mut read.change);
+            self.reset_page(change);
+            return Some(Display::Hide);
+        }
+        if read.change.stable < 2 {
+            return Some(Display::Idle);
+        }
+
+        // Freeze the batch before verification. Later arrivals need their own check.
+        let events: Vec<_> = self
+            .worker
+            .events
+            .try_iter()
+            .filter_map(|(id, event)| (id == self.epoch).then_some(event))
+            .collect();
+        let submitting = read.submitted.is_none();
+        if submitting || !events.is_empty() || read.change.stable.is_multiple_of(4) {
+            let current = snapshot(read.area, submitting)?;
+            if !visible(read)
+                || read
+                    .submitted
+                    .is_some_and(|stamp| stamp.as_ref() != current.stamp.as_ref())
+            {
+                self.reset_page(Change::default());
+                return Some(Display::Hide);
+            }
+            if submitting {
+                let job = Job {
+                    id: self.epoch,
+                    frame: current.frame?,
+                    lang: view(|v| LANGS[v.settings.source]),
+                    target: view(|v| v.settings.target),
+                };
+                if !self.worker.submit(job) {
+                    return Some(Display::Idle);
+                }
+                read.submitted = Some(current.stamp);
                 edit(|v| {
                     v.note = tr(
-                        "Reading text…    Ctrl + Alt + Z  ·  Pause",
-                        "Распознаю текст…    Ctrl + Alt + Z  ·  Пауза",
+                        "Reading text…    Ctrl + Alt + Z to pause",
+                        "Распознаю текст…    Ctrl + Alt + Z для паузы",
                     )
                     .into()
                 });
-                unsafe {
-                    ShowWindow(self.win.overlay, SW_SHOWNOACTIVATE);
-                }
-                repaint(self.win.overlay);
+                return Some(Display::Show);
             }
         }
-        while let Ok((id, event)) = self.worker.events.try_recv() {
-            if id != self.epoch {
-                continue;
-            }
+
+        let mut display = Display::Idle;
+        for event in events {
             edit(|v| match event {
                 Progress::Caption(c) => {
                     v.captions.push(c);
@@ -421,13 +454,14 @@ impl App {
                     }
                 }
             });
-            repaint(self.win.overlay);
+            display = Display::Repaint;
         }
         if read.clear.is_some_and(|t| Instant::now() > t) {
             read.clear = None;
             edit(|v| v.note.clear());
-            repaint(self.win.overlay);
+            display = Display::Repaint;
         }
+        Some(display)
     }
     fn run(&mut self) {
         unsafe {
