@@ -268,8 +268,8 @@ fn packs(
 
 fn route(lang: Language, target: Target) -> impl Iterator<Item = &'static Pack> {
     PACKS.iter().filter(move |pack| match pack.pair {
-        "ja-en" => lang.code() == "ja",
-        "ko-en" => lang == Language::Korean,
+        "ja-en" => lang.code() == "ja" || lang == Language::Auto,
+        "ko-en" => matches!(lang, Language::Korean | Language::Auto),
         _ => target == Target::Russian,
     })
 }

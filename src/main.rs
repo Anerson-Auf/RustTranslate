@@ -204,6 +204,7 @@ impl App {
         self.reading = None;
         edit(|v| {
             v.binding = None;
+            v.detected = None;
             v.recording = false;
             v.active = false;
             v.paused = false;
@@ -312,7 +313,7 @@ impl App {
                     }
                 });
             }
-            1..=4 | 20..=26 | QWEN => {
+            1..=5 | 20..=26 | QWEN => {
                 if matches!(id, 25 | 26) {
                     self.worker.stop_gpu_load();
                 }
@@ -320,7 +321,8 @@ impl App {
                 edit(|v| {
                     v.status.clear();
                     match id {
-                        1..=4 => {
+                        1..=5 => {
+                            v.detected = None;
                             v.settings.source = id - 1;
                             if id == 1 && v.settings.target == Target::English {
                                 v.settings.target = Target::Russian;
@@ -368,7 +370,9 @@ impl App {
                     self.stop(tr("Selection cancelled", "Выбор отменён"));
                 }
                 let s = view(|v| v.settings);
-                if local::missing(s.provider, LANGS[s.source], s.target) > 0 {
+                if !(s.source == 4 && s.provider == Provider::Opus)
+                    && local::missing(s.provider, LANGS[s.source], s.target) > 0
+                {
                     self.stop(tr(
                         "Download the language pack to start",
                         "Для начала скачайте языковой пакет",
@@ -391,6 +395,7 @@ impl App {
                 self.picking = Some(false);
                 edit(|v| {
                     v.binding = None;
+                    v.detected = None;
                     v.preferences = false;
                     v.typography = false;
                     v.active = false;
@@ -627,6 +632,7 @@ impl App {
             return;
         }
         let overlay = self.win.overlay;
+        let detected = view(|v| v.detected);
         match self.advance(
             |read| read.visible(overlay),
             draw::thumbnail,
@@ -645,6 +651,9 @@ impl App {
                 "Unable to capture this area",
                 "Не удалось прочитать область экрана",
             )),
+        }
+        if detected != view(|v| v.detected) {
+            self.win.refresh();
         }
     }
 
@@ -784,6 +793,7 @@ impl App {
                 read.submitted = Some(current.stamp);
                 edit(|v| {
                     v.canvas = canvas;
+                    v.detected = None;
                     v.note = if v.settings.provider == Provider::Qwen && self.worker.starting_gpu()
                     {
                         tr("Loading Qwen3…", "Загружаю Qwen3…")
@@ -802,6 +812,7 @@ impl App {
         let mut display = Display::Idle;
         for event in events {
             edit(|v| match event {
+                Progress::Source(lang) => v.detected = Some(lang),
                 Progress::Caption(c) => {
                     v.captions.push(c);
                     v.note.clear()
@@ -810,7 +821,9 @@ impl App {
                     let retry = !manual
                         && v.captions.is_empty()
                         && !read.change.retried
-                        && (res.is_ok() || v.settings.provider != Provider::MyMemory);
+                        && (res.is_ok()
+                            || (v.settings.provider != Provider::MyMemory
+                                && v.settings.source != 4));
                     if retry {
                         read.change.retry_at = Some(Instant::now() + Duration::from_millis(550));
                         v.note =

@@ -21,9 +21,83 @@ pub enum Style {
 #[derive(Default)]
 pub struct Scanner {
     engine: Option<Engine>,
+    probe: Option<Engine>,
     crops: VecDeque<(u64, String)>,
     scene: Option<Scene>,
-    recent: VecDeque<(u64, Vec<Caption>)>,
+    recent: VecDeque<(u64, Language, Vec<Caption>)>,
+}
+
+fn identify(
+    f: &Frame,
+    bubbles: &[Bubble],
+    detected: &[Area],
+    bands: &[Area],
+    probe: &mut Option<Engine>,
+    active: &impl Fn() -> bool,
+) -> Result<Language> {
+    let tall = |a: &Area| a.h >= a.w * 2 && a.h >= 32;
+    let columns = detected.iter().filter(|a| tall(a)).count();
+    let vertical = bubbles.iter().filter(|b| tall(&b.ink)).count();
+    if (columns > 0 && columns * 2 >= detected.len())
+        || (vertical > 0 && vertical * 2 >= bubbles.len() && columns * 3 >= detected.len())
+        || bands.len() >= 2
+    {
+        return Ok(Language::Vertical);
+    }
+    let mut candidates: Vec<_> = detected
+        .iter()
+        .copied()
+        .filter(|a| a.w >= a.h && a.w >= 20 && a.h >= 8)
+        .collect();
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.w.min(400) * a.h.min(60)));
+    candidates.extend(bubbles.iter().map(|b| b.ink).filter(|a| a.w >= a.h));
+    if candidates.is_empty() && f.w <= 600 && f.h <= 240 {
+        candidates.push(Area {
+            x: 0,
+            y: 0,
+            w: f.w as i32,
+            h: f.h as i32,
+        });
+    }
+    let mut votes = [0usize; 3];
+    for ink in candidates.into_iter().take(3) {
+        if !active() {
+            return Ok(Language::Auto);
+        }
+        if probe.is_none() {
+            *probe = Some(Engine::new(Language::Auto)?);
+        }
+        let sample = f.crop(&Bubble {
+            ink,
+            bounds: ink,
+            dark: f.is_dark(ink),
+        });
+        if let Some(text) = probe.as_ref().unwrap().recognize(&sample)? {
+            for c in text.chars() {
+                if Language::Korean.accepts(c) {
+                    votes[2] += 3
+                } else if Language::Japanese.accepts(c) {
+                    votes[1] += 2
+                } else if Language::English.accepts(c) {
+                    votes[0] += 1
+                }
+            }
+            if votes.iter().copied().max().unwrap() >= 10 {
+                break;
+            }
+        }
+    }
+    Ok(if votes[2] >= 6 && votes[2] >= votes[1].max(votes[0]) {
+        Language::Korean
+    } else if votes[1] >= 4 && votes[1] >= votes[0] {
+        Language::Japanese
+    } else if votes[0] >= 2 {
+        Language::English
+    } else if vertical > 0 || columns > 0 || !bands.is_empty() {
+        Language::Vertical
+    } else {
+        Language::Auto
+    })
 }
 
 fn recognize(
@@ -66,6 +140,7 @@ impl Scanner {
     #[cfg(test)]
     pub fn scan(&mut self, job: &Job, active: impl Fn() -> bool) -> Result<Vec<Caption>> {
         self.scan_with(job, active, || {}, false)
+            .map(|(_, lines)| lines)
     }
 
     pub fn scan_with(
@@ -74,7 +149,7 @@ impl Scanner {
         active: impl Fn() -> bool,
         on_miss: impl FnOnce(),
         deep: bool,
-    ) -> Result<Vec<Caption>> {
+    ) -> Result<(Language, Vec<Caption>)> {
         let f = &job.frame;
         ensure!(
             f.w != 0
@@ -88,21 +163,28 @@ impl Scanner {
         (lang, f.w, f.h, &f.gray, &f.bgr).hash(&mut hash);
         let key = hash.finish();
         if deep {
-            self.recent.retain(|(k, _)| *k != key);
+            self.recent.retain(|(k, ..)| *k != key);
             self.crops.clear();
             self.engine = None;
         }
-        if let Some((_, cached)) = self.recent.iter().find(|(k, _)| *k == key) {
-            return Ok(cached.clone());
+        if let Some((_, source, cached)) = self.recent.iter().find(|(k, ..)| *k == key) {
+            return Ok((*source, cached.clone()));
         }
         on_miss();
         let mut out = Vec::new();
-        let japanese = lang.code() == "ja";
+        let auto = lang == Language::Auto;
         let bubbles = f.bubbles();
-        let bands = if japanese {
+        let mut bands = if auto || lang.code() == "ja" {
             scene::bands(f)
         } else {
             Vec::new()
+        };
+        let lang = if auto
+            && bubbles.iter().filter(|b| b.ink.h > 2 * b.ink.w).count() * 2 >= bubbles.len().max(1)
+        {
+            Language::Vertical
+        } else {
+            lang
         };
         let small = !deep
             && lang == Language::Vertical
@@ -135,10 +217,9 @@ impl Scanner {
                     Ok(areas)
                 }
             });
-            if self.engine.as_ref().map(|e| e.lang) != Some(lang) {
+            if lang != Language::Auto && self.engine.as_ref().map(|e| e.lang) != Some(lang) {
                 self.engine = Some(Engine::new(lang)?);
             }
-            let engine = self.engine.as_ref().unwrap();
             for (i, b) in bubbles.iter().enumerate() {
                 if detect.is_finished() || !active() {
                     break;
@@ -147,14 +228,37 @@ impl Scanner {
                 if !small || a.w > a.h * 2 || has_long_vowel(f, b) || a.w * a.h > 24000 {
                     continue;
                 }
-                early[i] = Some(recognize(engine, f, b, &mut self.crops)?);
+                early[i] = Some(recognize(
+                    self.engine.as_ref().unwrap(),
+                    f,
+                    b,
+                    &mut self.crops,
+                )?);
             }
             detect
                 .join()
                 .map_err(|_| anyhow::anyhow!("Detection stopped"))?
         })?;
         if !active() {
-            return Ok(out);
+            return Ok((lang, out));
+        }
+        let lang = if auto {
+            identify(f, &bubbles, &detected, &bands, &mut self.probe, &active)?
+        } else {
+            lang
+        };
+        if !active() || lang == Language::Auto {
+            return Ok((lang, out));
+        }
+        if lang != Language::Vertical {
+            early.fill(None);
+        }
+        let japanese = lang.code() == "ja";
+        if !japanese {
+            bands.clear();
+        }
+        if self.engine.as_ref().map(|e| e.lang) != Some(lang) {
+            self.engine = Some(Engine::new(lang)?);
         }
         let engine = self.engine.as_ref().unwrap();
         let model = self.scene.as_mut().unwrap();
@@ -163,7 +267,7 @@ impl Scanner {
         if japanese && !f.bgr.is_empty() {
             for &a in detected.iter().take(5) {
                 if !active() {
-                    return Ok(out);
+                    return Ok((lang, out));
                 }
                 if let Some((ink, text)) = model.title(f, a)? {
                     title = Some(ink);
@@ -185,7 +289,7 @@ impl Scanner {
         }
         for band in bands {
             if !active() {
-                return Ok(out);
+                return Ok((lang, out));
             }
             if title.is_some_and(|a| a.contains_center(band)) {
                 continue;
@@ -238,7 +342,7 @@ impl Scanner {
         let mut singles = 4;
         for (i, b) in bubbles.into_iter().enumerate() {
             if !active() {
-                return Ok(out);
+                return Ok((lang, out));
             }
             let a = b.ink;
             if used.iter().any(|r| a.overlaps(*r)) || title.is_some_and(|r| a.overlaps(r)) {
@@ -309,7 +413,7 @@ impl Scanner {
         detected.sort_by_key(|r| (r.y, -r.x));
         for a in detected {
             if !active() {
-                return Ok(out);
+                return Ok((lang, out));
             }
             if used
                 .iter()
@@ -354,9 +458,9 @@ impl Scanner {
             if self.recent.len() == 6 {
                 self.recent.pop_front();
             }
-            self.recent.push_back((key, out.clone()));
+            self.recent.push_back((key, lang, out.clone()));
         }
-        Ok(out)
+        Ok((lang, out))
     }
 }
 #[test]

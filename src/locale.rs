@@ -110,8 +110,8 @@ impl Settings {
         };
         let source = value["source"]
             .as_u64()
-            .filter(|n| *n < 4 && (*n != 0 || target != Target::English))
-            .unwrap_or(1) as usize;
+            .filter(|n| *n < 5 && (*n != 0 || target != Target::English))
+            .unwrap_or(4) as usize;
         Self {
             manual: value["manual"].as_bool().unwrap_or(false),
             shortcut: value["shortcut"]["modifiers"]
@@ -200,7 +200,7 @@ fn respects_explicit_language_and_rejects_bad_source() {
     assert_eq!(Settings::parse(Value::Null, true).target, Target::Russian);
     assert_eq!(Settings::parse(Value::Null, false).target, Target::English);
     let s = Settings::parse(json!({"interface":"en","target":"ru","source":999}), true);
-    assert_eq!((s.interface, s.target, s.source), (1, Target::Russian, 1));
+    assert_eq!((s.interface, s.target, s.source), (1, Target::Russian, 4));
     for (name, provider) in [
         ("local", Provider::Opus),
         ("mymemory", Provider::MyMemory),
@@ -212,7 +212,7 @@ fn respects_explicit_language_and_rejects_bad_source() {
         );
     }
     let s = Settings::parse(json!({"source":0,"target":"en"}), true);
-    assert_eq!((s.target, s.source), (Target::English, 1));
+    assert_eq!((s.target, s.source), (Target::English, 4));
 }
 
 #[test]

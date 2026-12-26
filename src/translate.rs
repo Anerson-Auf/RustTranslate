@@ -34,6 +34,7 @@ pub struct Job {
 }
 
 pub enum Progress {
+    Source(Language),
     Caption(Caption),
     Done(Result<()>),
 }
@@ -120,9 +121,34 @@ impl Worker {
                 };
                 let deep = force.load(Ordering::Acquire) == job.id;
                 match scanner.scan_with(&job, active, warmup, deep) {
-                    Ok(mut captions) if active() => {
+                    Ok((lang, mut captions)) if active() => {
+                        if job.lang == Language::Auto && lang != Language::Auto {
+                            let _ = errors.send((job.id, Progress::Source(lang)));
+                            if lang == Language::English && job.target == Target::English {
+                                let _ = errors.send((
+                                    job.id,
+                                    Progress::Done(Err(anyhow::anyhow!(tr(
+                                        "Page already in English",
+                                        "Страница уже на английском"
+                                    )))),
+                                ));
+                                continue;
+                            }
+                            if job.provider == Provider::Opus
+                                && crate::local::missing(job.provider, lang, job.target) > 0
+                            {
+                                let _ = errors.send((
+                                    job.id,
+                                    Progress::Done(Err(anyhow::anyhow!(tr(
+                                        "Download this language pack in Settings",
+                                        "Скачайте языковой пакет в настройках"
+                                    )))),
+                                ));
+                                continue;
+                            }
+                        }
                         captions.retain(|c| {
-                            let Some(text) = short_reply(job.lang, job.target, &c.text) else {
+                            let Some(text) = short_reply(lang, job.target, &c.text) else {
                                 return true;
                             };
                             let mut reply = c.clone();
@@ -137,7 +163,7 @@ impl Worker {
                         let _ = pages.send(Work::Translate(Page {
                             provider: job.provider,
                             id: job.id,
-                            lang: job.lang,
+                            lang,
                             target: job.target,
                             captions,
                         }));

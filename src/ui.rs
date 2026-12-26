@@ -14,11 +14,12 @@ use windows_sys::{
     core::w,
 };
 
-pub const LANGS: [Language; 4] = [
+pub const LANGS: [Language; 5] = [
     Language::English,
     Language::Vertical,
     Language::Japanese,
     Language::Korean,
+    Language::Auto,
 ];
 pub const SELECT: usize = 10;
 pub const PAUSE: usize = 11;
@@ -40,6 +41,7 @@ use crate::locale::{Face, Mode, Provider, Settings, Target, tr};
 pub struct View {
     pub recording: bool,
     pub binding: Option<crate::hotkey::Registration>,
+    pub detected: Option<Language>,
     pub settings: Settings,
     pub downloading: Option<u64>,
     pub preferences: bool,
@@ -91,7 +93,7 @@ impl View {
             AUTO => !self.settings.manual,
             MANUAL => self.settings.manual,
             REBIND => self.recording,
-            1..=4 => id == self.settings.source + 1,
+            1..=5 => id == self.settings.source + 1,
             30..=32 => self.settings.mode == Mode::ALL[id - 30],
             33..=35 => self.settings.font == Face::ALL[id - 33],
             20..=22 => id == self.settings.interface + 20,
@@ -105,7 +107,7 @@ impl View {
     }
 }
 thread_local! {
-    static VIEW:RefCell<View>=RefCell::new(View{recording:false,binding:None,settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
+    static VIEW:RefCell<View>=RefCell::new(View{recording:false,binding:None,detected:None,settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
 }
 pub fn edit(f: impl FnOnce(&mut View)) {
     VIEW.with_borrow_mut(f)
@@ -125,6 +127,13 @@ fn title(id: usize, v: &View) -> String {
         2 => tr("Japanese ↓", "Японский ↓"),
         3 => tr("Japanese →", "Японский →"),
         4 => tr("Korean", "Корейский"),
+        5 => match v.detected.filter(|_| v.settings.source == 4) {
+            Some(Language::English) => tr("Auto · English", "Авто · английский"),
+            Some(Language::Vertical) => tr("Auto · Japanese ↓", "Авто · японский ↓"),
+            Some(Language::Japanese) => tr("Auto · Japanese →", "Авто · японский →"),
+            Some(Language::Korean) => tr("Auto · Korean", "Авто · корейский"),
+            _ => tr("Detect language", "Определить язык"),
+        },
         SELECT if v.active => tr(
             "Reselect area    Ctrl + Alt + S",
             "Выбрать заново    Ctrl + Alt + S",
@@ -398,7 +407,7 @@ fn panel(dc: HDC) {
             );
             label(
                 dc,
-                box_at(23, 84, 318, 22),
+                box_at(23, 81, 206, 22),
                 tr("Source language", "Язык оригинала"),
                 px(14),
                 LILAC,
@@ -836,6 +845,7 @@ impl Windows {
                 (35, 306, 167, 134, 36),
                 (NEW_CHAPTER, 22, 305, 205, 38),
                 (REREAD, 235, 305, 205, 38),
+                (5, 235, 77, 205, 29),
                 (1, 22, 112, 205, 38),
                 (2, 235, 112, 205, 38),
                 (3, 22, 158, 205, 38),
@@ -890,6 +900,7 @@ impl Windows {
                 2,
                 3,
                 4,
+                5,
                 SELECT,
                 PAUSE,
                 STOP,

@@ -9,6 +9,7 @@ pub const REPLY_PUNCTUATION: [char; 8] = ['。', '！', '!', '?', '？', '…', 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
+    Auto,
     English,
     Japanese,
     Vertical,
@@ -18,6 +19,7 @@ pub enum Language {
 impl Language {
     pub fn code(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::English => "en",
             Self::Korean => "ko",
             _ => "ja",
@@ -25,6 +27,7 @@ impl Language {
     }
     fn model(self) -> &'static CStr {
         match self {
+            Self::Auto => c"eng+kor+jpn",
             Self::English => c"eng",
             Self::Japanese => c"jpn",
             Self::Vertical => c"jpn_vert",
@@ -33,6 +36,9 @@ impl Language {
     }
     pub fn accepts(self, c: char) -> bool {
         match self {
+            Self::Auto => {
+                c.is_ascii_alphabetic() || Self::Japanese.accepts(c) || Self::Korean.accepts(c)
+            }
             Self::English => c.is_ascii_alphabetic(),
             Self::Korean => matches!(c,'가'..='힣'|'ㄱ'..='ㅎ'|'ㅏ'..='ㅣ'),
             _ => matches!(c,'ぁ'..='ヿ'|'一'..='龯'),

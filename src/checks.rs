@@ -144,6 +144,86 @@ fn vertical_japanese_from_the_fixture_glyphs() {
     };
     let lines = scan::Scanner::default().scan(&job, || true).unwrap();
     assert!(lines.iter().any(|c| c.text.contains("こん")), "{lines:?}");
+    let auto = Job {
+        lang: Language::Auto,
+        ..job
+    };
+    let (lang, lines) = scan::Scanner::default()
+        .scan_with(&auto, || true, || {}, false)
+        .unwrap();
+    assert_eq!(lang, Language::Vertical);
+    assert!(lines.iter().any(|c| c.text.contains("こん")));
+}
+
+#[test]
+fn automatic_source_and_manual_correction_use_independent_cache_entries() {
+    let mut scanner = scan::Scanner::default();
+    for (lang, expected) in [
+        (Language::English, "WAIT"),
+        (Language::Japanese, "こん"),
+        (Language::Korean, "안녕"),
+    ] {
+        let mut job = Job {
+            lang: Language::Auto,
+            provider: Provider::MyMemory,
+            id: 1,
+            target: Target::Russian,
+            frame: Frame {
+                bgr: vec![],
+                w: 350,
+                h: 120,
+                gray: std::fs::read(format!("tests/fixtures/{}.gray", lang.code())).unwrap(),
+            },
+        };
+        let (source, lines) = scanner.scan_with(&job, || true, || {}, false).unwrap();
+        assert_eq!(source, lang, "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.text.contains(expected)),
+            "{lang:?} {lines:?}"
+        );
+        assert_eq!(
+            scanner
+                .scan_with(&job, || true, || panic!("cache miss"), false)
+                .unwrap()
+                .0,
+            lang
+        );
+        job.lang = if lang == Language::English {
+            Language::Japanese
+        } else {
+            Language::English
+        };
+        assert_eq!(
+            scanner.scan_with(&job, || true, || {}, false).unwrap().0,
+            job.lang
+        );
+    }
+}
+
+#[test]
+#[ignore = "Requires four BGRA captures"]
+fn auto_pages() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let mut scanner = scan::Scanner::default();
+    for (name, w, h, count) in [
+        ("wave", 1109, 799, 13),
+        ("short", 1166, 795, 6),
+        ("1", 1191, 802, 6),
+        ("2", 1289, 791, 8),
+    ] {
+        let data = std::fs::read(dir.join(format!("{name}.bgra"))).unwrap();
+        let job = Job {
+            lang: Language::Auto,
+            provider: Provider::MyMemory,
+            id: 1,
+            target: Target::Russian,
+            frame: Frame::from_pixels(w, h, &data, true),
+        };
+        let (lang, labels) = scanner.scan_with(&job, || true, || {}, false).unwrap();
+        println!("{name} {lang:?} {} lines", labels.len());
+        assert_eq!(lang, Language::Vertical);
+        assert!(labels.len() >= count);
+    }
 }
 
 #[test]
@@ -494,6 +574,7 @@ fn chapter() {
             let (page, event) = worker.events.recv_timeout(Duration::from_secs(22)).unwrap();
             assert_eq!(page, id);
             match event {
+                Progress::Source(_) => unreachable!(),
                 Progress::Caption(c) => {
                     assert!(!panels.iter().any(|a: &Area| a.overlaps(c.rect)));
                     assert!(
@@ -580,6 +661,7 @@ fn check_local_page(provider: Provider) {
             let (generation, event) = worker.events.recv_timeout(Duration::from_secs(95)).unwrap();
             assert_eq!(id, generation);
             match event {
+                Progress::Source(_) => unreachable!(),
                 Progress::Caption(c) => {
                     println!("{:?} {}", now.elapsed(), c.text);
                     labels.push(c)
@@ -760,6 +842,7 @@ fn render_captures() {
             let (generation, event) = worker.events.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(id, generation);
             match event {
+                Progress::Source(_) => unreachable!(),
                 Progress::Caption(c) => {
                     println!("{:?} {:?} {}", start.elapsed(), c.style, c.text);
                     labels.push(c)
