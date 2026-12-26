@@ -34,7 +34,8 @@ impl Reader {
                 submitted: None,
                 clear: None,
             }),
-            picking: false,
+            picking: None,
+            download: None,
             update: update::Updater::default(),
         };
         Self { app, jobs, replies }

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod draw;
+mod local;
 mod locale;
 use locale::{Target, tr};
 mod ocr;
@@ -82,7 +83,8 @@ struct App {
     worker: Worker,
     epoch: u64,
     reading: Option<Reading>,
-    picking: bool,
+    picking: Option<bool>,
+    download: Option<std::sync::mpsc::Receiver<Option<u64>>>,
     update: update::Updater,
 }
 
@@ -114,7 +116,7 @@ impl App {
     }
     fn stop(&mut self, status: &str) {
         self.clear();
-        self.picking = false;
+        self.picking = None;
         self.reading = None;
         edit(|v| {
             v.active = false;
@@ -142,7 +144,30 @@ impl App {
                     SetFocus(GetDlgItem(self.win.main, SETTINGS as i32));
                 }
             }
-            1..=4 | 20..=24 => {
+            DOWNLOAD if self.download.is_none() => {
+                let s = view(|v| v.settings);
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.download = Some(rx);
+                edit(|v| {
+                    v.downloading = Some(0);
+                    v.status.clear()
+                });
+                std::thread::spawn(move || {
+                    let mut last = None;
+                    let result = local::install(LANGS[s.source], s.target, |n, total| {
+                        let percent = n * 100 / total.max(1);
+                        if last == Some(percent) {
+                            return true;
+                        }
+                        last = Some(percent);
+                        tx.send(last).is_ok()
+                    });
+                    if result.is_ok() {
+                        let _ = tx.send(None);
+                    }
+                });
+            }
+            1..=4 | 20..=26 => {
                 self.clear();
                 edit(|v| {
                     v.status.clear();
@@ -175,6 +200,7 @@ impl App {
                             }
                         }
                         24 => v.settings.target = Target::Russian,
+                        25 | 26 => v.settings.local = id == 25,
                         _ => unreachable!(),
                     }
                     if v.settings.save().is_err() {
@@ -188,18 +214,39 @@ impl App {
                 self.update.refresh_label();
             }
             SELECT => {
+                if self.picking.is_some() {
+                    self.stop(tr("Selection cancelled", "Выбор отменён"));
+                }
+                let s = view(|v| v.settings);
+                if s.local && local::missing(LANGS[s.source], s.target) > 0 {
+                    self.stop(tr(
+                        "Download the language pack to start",
+                        "Для начала скачайте языковой пакет",
+                    ));
+                    edit(|v| v.preferences = true);
+                    self.win.refresh();
+                    unsafe {
+                        SetFocus(GetDlgItem(self.win.main, DOWNLOAD as _));
+                    }
+                    return;
+                }
                 self.clear();
                 self.worker.prepare();
                 self.reading = None;
-                self.picking = true;
+                self.picking = Some(false);
                 edit(|v| {
                     v.preferences = false;
                     v.active = false;
                     v.paused = false;
-                    v.drag = None
+                    v.drag = None;
+                    v.status.clear()
                 });
                 unsafe {
-                    ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
+                    ReleaseCapture();
+                    ShowWindow(self.win.picker, SW_HIDE);
+                    if IsIconic(self.win.picker) != 0 {
+                        ShowWindow(self.win.picker, SW_RESTORE);
+                    }
                     let d = self.win.desktop;
                     SetWindowPos(
                         self.win.picker,
@@ -212,6 +259,7 @@ impl App {
                     );
                     SetForegroundWindow(self.win.picker);
                     SetFocus(self.win.picker);
+                    ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
                     repaint(self.win.picker);
                 }
             }
@@ -238,6 +286,7 @@ impl App {
         match msg.message {
             WM_LBUTTONDOWN => {
                 unsafe {
+                    SetForegroundWindow(self.win.picker);
                     SetCapture(self.win.picker);
                 }
                 edit(|v| v.drag = Some((p, p)));
@@ -262,10 +311,19 @@ impl App {
                     ));
                     return;
                 }
-                self.picking = false;
+                self.picking = None;
                 unsafe {
                     ReleaseCapture();
-                    SetWindowPos(self.win.picker, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE);
+                    let d = self.win.desktop;
+                    SetWindowPos(
+                        self.win.picker,
+                        HWND_TOPMOST,
+                        d.right(),
+                        d.bottom(),
+                        1,
+                        1,
+                        SWP_NOACTIVATE,
+                    );
                     let center = POINT {
                         x: area.x + area.w / 2,
                         y: area.y + area.h / 2,
@@ -273,6 +331,8 @@ impl App {
                     let owner = GetAncestor(WindowFromPoint(center), GA_ROOT);
                     if owner.is_null()
                         || owner == self.win.main
+                        || owner == self.win.picker
+                        || owner == self.win.overlay
                         || owner == GetDesktopWindow()
                         || owner == GetShellWindow()
                     {
@@ -289,7 +349,6 @@ impl App {
                         submitted: None,
                         clear: None,
                     };
-                    ShowWindow(self.win.picker, SW_HIDE);
                     if !covers_area(area, owner, self.win.overlay) {
                         self.stop(tr(
                             "Keep the selection inside a single window",
@@ -298,6 +357,7 @@ impl App {
                         return;
                     }
                     SetForegroundWindow(owner);
+                    ShowWindow(self.win.picker, SW_HIDE);
                     self.reading = Some(read);
                     SetWindowPos(
                         self.win.overlay,
@@ -315,6 +375,22 @@ impl App {
                     v.status.clear()
                 });
                 self.win.refresh();
+                if let Some(read) = &mut self.reading
+                    && unsafe { GetForegroundWindow() } != read.owner
+                {
+                    read.clear = Some(Instant::now() + Duration::from_secs(3));
+                    edit(|v| {
+                        v.note = tr(
+                            "Click your reader to begin",
+                            "Щёлкните в окне читалки для начала",
+                        )
+                        .into()
+                    });
+                    unsafe {
+                        ShowWindow(self.win.overlay, SW_SHOWNOACTIVATE);
+                    }
+                    repaint(self.win.overlay);
+                }
                 return;
             }
             WM_RBUTTONDOWN => {
@@ -326,17 +402,31 @@ impl App {
         repaint(self.win.picker);
     }
     fn tick(&mut self) {
+        self.poll_download();
         if self.update.poll() {
             self.win.refresh()
         }
-        if self.picking {
-            if unsafe { GetForegroundWindow() } != self.win.picker {
+        if let Some(had_focus) = self.picking {
+            if unsafe { GetForegroundWindow() } == self.win.picker {
+                self.picking = Some(true);
+            } else if had_focus || unsafe { IsIconic(self.win.picker) } != 0 {
                 self.stop(tr("Selection cancelled", "Выбор отменён"))
             }
             return;
         }
         if unsafe { IsIconic(self.win.main) } == 0 {
             self.win.hover()
+        }
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|r| unsafe { IsWindow(r.owner) == 0 })
+        {
+            self.stop(tr(
+                "Reader closed. Select a new area",
+                "Читалка закрыта. Выберите область заново",
+            ));
+            return;
         }
         if self.reading.is_some() && self.worker.stopped() {
             self.stop(tr(
@@ -377,7 +467,7 @@ impl App {
             return Some(Display::Idle);
         };
         if view(|v| v.paused) || !visible(read) {
-            if read.change.last.is_empty() {
+            if read.change.last.is_empty() && read.clear.is_none_or(|t| Instant::now() <= t) {
                 return Some(Display::Idle);
             }
             self.reset_page(Change::default());
@@ -412,6 +502,7 @@ impl App {
             }
             if submitting {
                 let job = Job {
+                    local: view(|v| v.settings.local),
                     id: self.epoch,
                     frame: current.frame?,
                     lang: view(|v| LANGS[v.settings.source]),
@@ -463,6 +554,40 @@ impl App {
         }
         Some(display)
     }
+    fn poll_download(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.download else { return };
+        let mut changed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Some(n)) => {
+                    edit(|v| v.downloading = Some(n));
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                result => {
+                    self.download = None;
+                    edit(|v| {
+                        v.downloading = None;
+                        v.status = if result.is_ok() {
+                            tr("Language pack ready", "Языковой пакет готов")
+                        } else {
+                            tr(
+                                "Download failed. Check the connection and retry",
+                                "Ошибка загрузки. Проверьте сеть и повторите",
+                            )
+                        }
+                        .into()
+                    });
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            self.win.refresh()
+        }
+    }
     fn run(&mut self) {
         unsafe {
             let main = self.win.main;
@@ -501,7 +626,7 @@ impl App {
                             self.stop(tr("Translation stopped", "Перевод остановлен"))
                         }
                     }
-                    WM_KEYDOWN if msg.wParam == VK_RETURN as usize && !self.picking => {
+                    WM_KEYDOWN if msg.wParam == VK_RETURN as usize && self.picking.is_none() => {
                         let id = GetDlgCtrlID(GetFocus());
                         self.action(if id > 0 { id as usize } else { SELECT })
                     }
@@ -510,12 +635,12 @@ impl App {
                         "Изменились параметры экрана. Выберите область заново",
                     )),
                     WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_RBUTTONDOWN
-                        if self.picking =>
+                        if self.picking.is_some() && msg.hwnd == self.win.picker =>
                     {
                         self.mouse(&msg)
                     }
                     _ => {
-                        if !self.picking && IsDialogMessageW(main, &msg) != 0 {
+                        if self.picking.is_none() && IsDialogMessageW(main, &msg) != 0 {
                             continue;
                         }
                         TranslateMessage(&msg);
@@ -542,7 +667,8 @@ fn main() {
             worker: Worker::spawn(),
             epoch: 0,
             reading: None,
-            picking: false,
+            picking: None,
+            download: None,
             update: update::Updater::default(),
         }
         .run(),

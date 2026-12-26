@@ -186,7 +186,12 @@ impl Frame {
                         break;
                     }
                 }
-                if count < 40 || right - left < 6 || bottom - top < 6 {
+                let small_column = (6..=24).contains(&(right - left))
+                    && (14..=56).contains(&(bottom - top))
+                    && (left + right).abs_diff(l + r) * 4 <= r - l
+                    && (top + bottom).abs_diff(t + b) * 4 <= b - t;
+                let min_ink = if small_column { 20 } else { 40 };
+                if count < min_ink || right - left < 6 || bottom - top < 6 {
                     continue;
                 }
                 let pixels = (right - left + 1) * (bottom - top + 1);
@@ -205,7 +210,7 @@ impl Frame {
                     w: (r - l + 1) as _,
                     h: (b - t + 1) as _,
                 };
-                if ink.w * ink.h < 220
+                if (!small_column && ink.w * ink.h < 220)
                     || ink.w * ink.h > 105000
                     || ink.w * ink.h * 110 < bounds.w * bounds.h
                 {
@@ -228,6 +233,10 @@ impl Frame {
     }
 
     pub fn crop(&self, bubble: &Bubble) -> Self {
+        self.scaled_crop(bubble, false)
+    }
+
+    pub fn scaled_crop(&self, bubble: &Bubble, smooth: bool) -> Self {
         let a = bubble.ink;
         let scale = if a.w.max(a.h) > 360 { 1 } else { 2 };
         let w = a.w as usize * scale + 24;
@@ -235,8 +244,27 @@ impl Frame {
         let mut gray = vec![255; w * h];
         for y in 0..h - 24 {
             for x in 0..w - 24 {
-                let value =
-                    self.gray[(a.y as usize + y / scale) * self.w + a.x as usize + x / scale];
+                let i = a.x as usize + x / scale;
+                let j = a.y as usize + y / scale;
+                let value = if smooth && scale == 2 {
+                    let u = if x % 2 == 0 {
+                        i.saturating_sub(1)
+                    } else {
+                        (i + 1).min(self.w - 1)
+                    };
+                    let v = if y % 2 == 0 {
+                        j.saturating_sub(1)
+                    } else {
+                        (j + 1).min(self.h - 1)
+                    };
+                    let row = |r: usize| {
+                        3 * u16::from(self.gray[r * self.w + i])
+                            + u16::from(self.gray[r * self.w + u])
+                    };
+                    ((3 * row(j) + row(v)) / 16) as u8
+                } else {
+                    self.gray[j * self.w + i]
+                };
                 gray[(y + 12) * w + x + 12] = if bubble.dark { 255 - value } else { value };
             }
         }

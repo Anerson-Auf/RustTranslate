@@ -28,6 +28,7 @@ impl Target {
 }
 #[derive(Clone, Copy)]
 pub struct Settings {
+    pub local: bool,
     pub interface: usize,
     pub target: Target,
     pub source: usize,
@@ -56,6 +57,11 @@ impl Settings {
             .filter(|n| *n < 4 && (*n != 0 || target != Target::English))
             .unwrap_or(1) as usize;
         Self {
+            local: match value["engine"].as_str() {
+                Some("mymemory") => false,
+                Some("local") => true,
+                _ => crate::local::missing(crate::ui::LANGS[source], target) == 0,
+            },
             interface,
             target,
             source,
@@ -97,7 +103,8 @@ impl Settings {
         let tmp = tempfile::NamedTempFile::new_in(root)?;
         serde_json::to_writer_pretty(
             tmp.as_file(),
-            &json!({"interface":(["system","en","ru"][self.interface]),"target":self.target.code(),"source":self.source}),
+            &json!({"interface":(["system","en","ru"][self.interface]),"target":self.target.code(),"source":self.source,
+                "engine": if self.local {"local"} else {"mymemory"}}),
         )?;
         tmp.persist(file)?;
         Ok(())
@@ -110,6 +117,8 @@ fn respects_explicit_language_and_rejects_bad_source() {
     assert_eq!(Settings::parse(Value::Null, false).target, Target::English);
     let s = Settings::parse(json!({"interface":"en","target":"ru","source":999}), true);
     assert_eq!((s.interface, s.target, s.source), (1, Target::Russian, 1));
+    assert!(Settings::parse(json!({"engine":"local"}), true).local);
+    assert!(!Settings::parse(json!({"engine":"mymemory"}), false).local);
     let s = Settings::parse(json!({"source":0,"target":"en"}), true);
     assert_eq!((s.target, s.source), (Target::English, 1));
 }
@@ -120,6 +129,7 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
     let file = tmp.path().join("settings.json");
     for (interface, source, target) in [(1, 0, Target::Russian), (2, 3, Target::English)] {
         Settings {
+            local: interface == 1,
             interface,
             source,
             target,
@@ -128,6 +138,7 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
         .unwrap();
         let value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let saved = Settings::parse(value, false);
+        assert_eq!(saved.local, interface == 1);
         assert_eq!(
             (saved.interface, saved.source, saved.target),
             (interface, source, target)

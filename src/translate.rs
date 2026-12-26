@@ -26,6 +26,7 @@ pub struct Caption {
 
 pub type Epoch = Arc<AtomicU64>;
 pub struct Job {
+    pub local: bool,
     pub id: u64,
     pub frame: Frame,
     pub lang: Language,
@@ -45,6 +46,7 @@ pub struct Worker {
 }
 
 struct Page {
+    local: bool,
     id: u64,
     lang: Language,
     target: Target,
@@ -93,6 +95,7 @@ impl Worker {
                 match scanner.scan(&job, active) {
                     Ok(captions) if active() => {
                         let _ = pages.send(Page {
+                            local: job.local,
                             id: job.id,
                             lang: job.lang,
                             target: job.target,
@@ -114,7 +117,19 @@ impl Worker {
         });
         let current = epoch.clone();
         let network = std::thread::spawn(move || {
-            for page in ready {
+            use windows_sys::Win32::System::Threading::*;
+            unsafe {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            loop {
+                let page = match ready.recv_timeout(Duration::from_secs(60)) {
+                    Ok(page) => page,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        translator.models = Default::default();
+                        continue;
+                    }
+                };
                 let active = || current.load(Ordering::Relaxed) == page.id;
                 if !active() {
                     continue;
@@ -161,17 +176,18 @@ impl Drop for Worker {
     }
 }
 
-type CacheKey = (&'static str, Target, String);
+type CacheKey = (bool, &'static str, Target, String);
 
 struct Translator {
     http: ureq::Agent,
     endpoint: String,
     cache: HashMap<CacheKey, String>,
     order: VecDeque<CacheKey>,
+    models: crate::local::Pipeline,
 }
 
 #[derive(Debug)]
-struct InvalidLine;
+pub(crate) struct InvalidLine;
 
 impl std::fmt::Display for InvalidLine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -212,6 +228,9 @@ pub(crate) fn short_reply(lang: Language, target: Target, text: &str) -> Option<
         "ははい" | "は、はい" | "へへえ" | "へ、へえ" => ("Y-yes", "Д-да"),
         "うん" => ("Yeah", "Ага"),
         "ううん" => ("No", "Нет"),
+        "え〜" | "エ〜" | "え～" | "えー" => ("Whaaat?", "Э-э?"),
+        "あ〜" | "ア〜" => ("Ahh", "А-а"),
+        "お〜" | "オ〜" => ("Ohh", "О-о"),
         "えっ" | "え" if !ending.is_empty() => ("Huh", "А"),
         "あっ" => ("Ah", "Ах"),
         "へえ" | "へぇ" => ("Oh", "Ого"),
@@ -222,7 +241,7 @@ pub(crate) fn short_reply(lang: Language, target: Target, text: &str) -> Option<
     if ending.contains('…') || ending.contains("..") || ending.contains("・・") {
         result.push('…')
     }
-    if ending.contains(['？', '?']) {
+    if ending.contains(['？', '?']) && !result.ends_with('?') {
         result.push('?')
     }
     if ending.contains(['！', '!']) {
@@ -243,6 +262,7 @@ impl Translator {
         Self {
             http: config.into(),
             endpoint: "https://api.mymemory.translated.net/get".into(),
+            models: Default::default(),
             cache: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -264,7 +284,10 @@ impl Translator {
         active: impl Fn() -> bool,
         mut emit: impl FnMut(Caption),
     ) -> Result<()> {
-        let key = |s: &str| (page.lang.code(), page.target, s.to_owned());
+        if !page.local {
+            self.models = Default::default();
+        }
+        let key = |s: &str| (page.local, page.lang.code(), page.target, s.to_owned());
         let mut pending = Vec::<&str>::new();
         let deliver = |c: &Caption, text: &str| {
             let mut translated = c.clone();
@@ -283,6 +306,9 @@ impl Translator {
                 pending.push(&c.text)
             }
         }
+        if page.local {
+            pending.sort_by_key(|s| s.chars().count());
+        }
         let mut start = 0;
         let mut missed = false;
         while start < pending.len() && active() {
@@ -297,7 +323,7 @@ impl Translator {
                 end += 1;
             }
             end = end.max(start + 1);
-            let batch = if end - start > 1 {
+            let batch = if !page.local && end - start > 1 {
                 match self.request(page.lang, page.target, query.trim_end()) {
                     Ok(text) => unpack(&text, end - start),
                     Err(e) if e.is::<InvalidLine>() => None,
@@ -310,16 +336,21 @@ impl Translator {
                 if !active() {
                     return Ok(());
                 }
-                let text = match &batch {
-                    Some(lines) => lines[i].clone(),
-                    None => match self.request(page.lang, page.target, original) {
-                        Ok(text) => text,
-                        Err(e) if e.is::<InvalidLine>() => {
-                            missed = true;
-                            continue;
-                        }
-                        Err(e) => return Err(e),
-                    },
+                let result = match &batch {
+                    Some(lines) => Ok(lines[i].clone()),
+                    None if page.local => {
+                        self.models
+                            .translate(page.lang, page.target, original, &active)
+                    }
+                    None => self.request(page.lang, page.target, original),
+                };
+                let text = match result {
+                    Ok(text) => text,
+                    Err(e) if e.is::<InvalidLine>() => {
+                        missed = true;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
                 };
                 if !active() {
                     return Ok(());
@@ -469,6 +500,7 @@ mod tests {
 
     fn page(lines: &[&str]) -> Page {
         Page {
+            local: false,
             id: 1,
             lang: Language::Japanese,
             target: Target::Russian,
@@ -576,7 +608,7 @@ mod tests {
     #[test]
     fn cache_evicts_only_the_oldest_line_at_capacity() {
         let mut t = Translator::new();
-        let key = |n: usize| ("ja", Target::English, n.to_string());
+        let key = |n: usize| (false, "ja", Target::English, n.to_string());
         for n in 0..1025 {
             t.remember(key(n), n.to_string());
         }
@@ -593,7 +625,10 @@ mod tests {
             send.send(request.to_owned()).unwrap();
             (429, String::new())
         });
-        t.remember(("ja", Target::Russian, "一番".into()), "Первая".into());
+        t.remember(
+            (false, "ja", Target::Russian, "一番".into()),
+            "Первая".into(),
+        );
         let p = page(&["二番", "はい！", "一番"]);
         let mut lines = Vec::new();
         assert!(t.translate(&p, || true, |c| lines.push(c.text)).is_err());
@@ -631,6 +666,7 @@ mod tests {
         let submit = |gray| {
             let id = worker.cancel();
             assert!(worker.submit(Job {
+                local: false,
                 id,
                 frame: Frame {
                     gray,
@@ -660,6 +696,7 @@ mod tests {
         let ru = |s| short_reply(Language::Vertical, Target::Russian, s);
         assert_eq!(ru("へへえ…!").as_deref(), Some("Д-да…!"));
         assert_eq!(ru("はい？").as_deref(), Some("Да?"));
+        assert_eq!(ru("え〜？").as_deref(), Some("Э-э?"));
         assert_eq!(ru("ありがとう。").as_deref(), Some("Спасибо."));
         assert_eq!(ru("はい、先生！"), None);
         assert_eq!(ru("へへへ"), None);
@@ -668,6 +705,56 @@ mod tests {
             short_reply(Language::Japanese, Target::English, "へへえ…！").as_deref(),
             Some("Y-yes…!")
         );
+    }
+    #[test]
+    #[ignore = "Needs the installed English to Russian model"]
+    fn skip_invalid_local_line() {
+        let _scene = crate::scene::Scene::new().unwrap();
+        let mut translator = Translator::new();
+        translator.endpoint = String::new();
+        let mut page = page(&[" ", "Wait for me!"]);
+        page.local = true;
+        page.lang = Language::English;
+        let mut output = Vec::new();
+        let err = translator
+            .translate(&page, || true, |c| output.push(c.text))
+            .unwrap_err();
+        assert!(err.is::<InvalidLine>());
+        assert_eq!(output.len(), 1);
+        assert!(output[0].contains("меня"));
+        assert_eq!(translator.cache.len(), 1);
+    }
+
+    #[test]
+    fn engines_do_not_share_translations() {
+        let mut translator = Translator::new();
+        let mut page = Page {
+            id: 1,
+            local: true,
+            lang: Language::English,
+            target: Target::Russian,
+            captions: vec![Caption {
+                text: "Ready?".into(),
+                ink: Area::default(),
+                rect: Area::default(),
+                dark: false,
+                style: crate::scan::Style::Bubble,
+            }],
+        };
+        for (engine, translation) in [(true, "Готов?"), (false, "Готовы?")] {
+            translator.cache.insert(
+                (engine, "en", Target::Russian, "Ready?".into()),
+                translation.to_owned(),
+            );
+        }
+        let mut output = Vec::new();
+        for local in [true, false] {
+            page.local = local;
+            translator
+                .translate(&page, || true, |c| output.push(c.text))
+                .unwrap();
+        }
+        assert_eq!(output, ["Готов?", "Готовы?"]);
     }
     #[test]
     fn batches_preserve_order_and_count() {

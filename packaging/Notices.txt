@@ -18,3 +18,16 @@ Apache License 2.0 (Apache-2.0.txt)
 Microsoft ONNX Runtime 1.22.1
 https://github.com/microsoft/onnxruntime
 See ONNX-LICENSE.txt and ONNX-ThirdPartyNotices.txt
+
+Optional OPUS-MT language packs by Helsinki-NLP, quantized ONNX models by Xenova
+https://huggingface.co/Helsinki-NLP/opus-mt-ja-en
+https://huggingface.co/Helsinki-NLP/opus-mt-ko-en
+https://huggingface.co/Helsinki-NLP/opus-mt-en-ru
+https://huggingface.co/Xenova/opus-mt-ja-en
+https://huggingface.co/Xenova/opus-mt-ko-en
+https://huggingface.co/Xenova/opus-mt-en-ru
+Apache License 2.0 (Apache-2.0.txt)
+
+sentencepiece-rs
+https://github.com/Rayato159/sentencepiece-rs
+Apache License 2.0 (Apache-2.0.txt)

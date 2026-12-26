@@ -148,6 +148,7 @@ impl Scanner {
         }
         let bubbles = f.bubbles();
         let mut retries = 4;
+        let mut singles = 4;
         for b in bubbles {
             if !active() {
                 return Ok(out);
@@ -159,7 +160,23 @@ impl Scanner {
             if lang == Language::Vertical && a.w > a.h * 2 {
                 continue;
             }
-            let missed = !detected.is_empty()
+            let interjection = if japanese && singles > 0 && has_long_vowel(f, &b) {
+                singles -= 1;
+                let top = Area {
+                    x: a.x - 2,
+                    y: a.y - 2,
+                    w: a.w + 4,
+                    h: a.h / 2 + 3,
+                };
+                let (s, confidence) = model.read(f, top, false)?;
+                (confidence >= 0.85
+                    && matches!(s.as_str(), "え" | "あ" | "お" | "エ" | "ア" | "オ"))
+                .then(|| format!("{s}〜"))
+            } else {
+                None
+            };
+            let missed = interjection.is_none()
+                && !detected.is_empty()
                 && !detected
                     .iter()
                     .any(|d| a.contains_center(*d) || d.contains_center(a));
@@ -169,7 +186,12 @@ impl Scanner {
                 }
                 retries -= 1;
             }
-            if let Some(text) = engine.recognize(&f.crop(&b))? {
+            let smooth = lang == Language::Vertical && a.h >= 60 && a.w >= 22 && a.h > a.w;
+            let text = match interjection {
+                Some(text) => Some(text),
+                None => engine.recognize(&f.scaled_crop(&b, smooth))?,
+            };
+            if let Some(text) = text {
                 if missed && !valid(lang, &text) {
                     continue;
                 }
@@ -267,6 +289,7 @@ fn punctuated_short_reply_can_reach_the_local_dictionary() {
 fn remembers_six_complete_scans_by_frame_and_source() {
     let mut scanner = Scanner::default();
     let mut job = Job {
+        local: false,
         id: 1,
         frame: Frame {
             w: 350,
@@ -296,6 +319,38 @@ fn remembers_six_complete_scans_by_frame_and_source() {
     job.lang = Language::Japanese;
     assert!(scanner.scan(&job, || false).unwrap().is_empty());
     assert_eq!(scanner.recent.len(), 6);
+}
+
+fn has_long_vowel(f: &Frame, b: &Bubble) -> bool {
+    let a = b.ink;
+    let r = b.bounds;
+    if b.dark
+        || !(7..=32).contains(&a.w)
+        || a.h < a.w * 2
+        || a.h > a.w * 4
+        || a.x < 2
+        || a.y < 2
+        || a.right() + 2 > f.w as i32
+        || (a.x + a.right() - r.x - r.right()).abs() * 4 > r.w
+        || (a.y + a.bottom() - r.y - r.bottom()).abs() * 4 > r.h
+        || a.h * 5 < r.h
+        || a.w * 10 < r.w
+    {
+        return false;
+    }
+    let mut occupied = 0;
+    for y in a.y + a.h * 3 / 5..a.bottom() {
+        let start = y as usize * f.w + a.x as usize;
+        let n = f.gray[start..start + a.w as usize]
+            .iter()
+            .filter(|&&v| v < 155)
+            .count() as i32;
+        if n * 2 > a.w {
+            return false;
+        }
+        occupied += i32::from(n > 0);
+    }
+    occupied * 3 >= a.h
 }
 
 fn compact_dialogue(b: &Bubble) -> bool {

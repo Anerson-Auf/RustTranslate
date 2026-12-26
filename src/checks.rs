@@ -49,6 +49,7 @@ fn reversed_drag_on_negative_monitor() {
 fn scene_detects_text_and_reuses_the_page_across_targets() {
     let gray = std::fs::read("tests/fixtures/en.gray").unwrap();
     let mut job = Job {
+        local: false,
         id: 1,
         frame: Frame {
             gray,
@@ -102,6 +103,7 @@ fn vertical_japanese_from_the_fixture_glyphs() {
         }
     }
     let job = Job {
+        local: false,
         id: 1,
         frame: Frame {
             gray,
@@ -141,6 +143,121 @@ fn horizontal_ocr() {
 }
 
 #[test]
+#[ignore = "Uses a temporary native reader window"]
+fn reselect_after_minimize() {
+    let mut app = App {
+        win: Windows::create().unwrap(),
+        worker: Worker::spawn(),
+        epoch: 0,
+        reading: None,
+        picking: None,
+        download: None,
+        update: update::Updater::default(),
+    };
+    edit(|v| v.settings.local = false);
+    unsafe {
+        let host = CreateWindowExW(
+            WS_EX_TOPMOST,
+            w!("STATIC"),
+            w!("RustTranslate selection test"),
+            WS_POPUP | WS_VISIBLE | 0x100,
+            70,
+            70,
+            480,
+            300,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!host.is_null());
+        ShowWindow(host, SW_SHOW);
+        let settle = || {
+            let mut msg = MSG::default();
+            for _ in 0..5 {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        };
+        for i in 0..4 {
+            SetWindowPos(host, HWND_TOPMOST, 70, 70, 480, 300, SWP_SHOWWINDOW);
+            SetForegroundWindow(host);
+            UpdateWindow(host);
+            assert_eq!(
+                GetAncestor(WindowFromPoint(POINT { x: 260, y: 210 }), GA_ROOT),
+                host
+            );
+            ShowWindow(app.win.main, SW_RESTORE);
+            SetForegroundWindow(app.win.main);
+            if i == 2 {
+                app.action(SELECT);
+                ShowWindow(app.win.picker, SW_MINIMIZE);
+            }
+            app.action(SELECT);
+            settle();
+            assert_ne!(IsWindowVisible(app.win.picker), 0);
+            assert_eq!(IsIconic(app.win.picker), 0);
+            app.mouse(&MSG {
+                hwnd: app.win.picker,
+                message: WM_LBUTTONDOWN,
+                pt: POINT { x: 90, y: 100 },
+                ..Default::default()
+            });
+            app.mouse(&MSG {
+                hwnd: app.win.picker,
+                message: WM_LBUTTONUP,
+                pt: POINT { x: 500, y: 350 },
+                ..Default::default()
+            });
+            assert_eq!(
+                app.reading.as_ref().map(|r| r.owner),
+                Some(host),
+                "{}",
+                view(|v| v.status.clone())
+            );
+            assert!(view(|v| v.active));
+            assert_eq!(IsWindowVisible(app.win.picker), 0);
+            settle();
+            println!(
+                "Foreground {}, area {}",
+                GetForegroundWindow() == host,
+                covers_area(app.reading.as_ref().unwrap().area, host, app.win.overlay)
+            );
+            if GetForegroundWindow() != host {
+                assert!(!view(|v| v.note.is_empty()));
+                assert!(!app.reading.as_ref().unwrap().visible(app.win.overlay));
+                assert_ne!(IsWindowVisible(app.win.overlay), 0);
+                app.clear();
+            } else {
+                assert!(app.reading.as_ref().unwrap().visible(app.win.overlay));
+            }
+            ShowWindow(host, SW_MINIMIZE);
+            assert!(!app.reading.as_ref().unwrap().visible(app.win.overlay));
+            ShowWindow(host, SW_RESTORE);
+            let focus_granted = SetForegroundWindow(host) != 0;
+            settle();
+            assert!(covers_area(
+                app.reading.as_ref().unwrap().area,
+                host,
+                app.win.overlay
+            ));
+            assert_eq!(
+                app.reading.as_ref().unwrap().visible(app.win.overlay),
+                focus_granted
+            );
+            println!("Cycle {} OK", i + 1);
+        }
+        app.clear();
+        DestroyWindow(host);
+        DestroyWindow(app.win.main);
+        DestroyWindow(app.win.overlay);
+        DestroyWindow(app.win.picker);
+    }
+}
+
+#[test]
 #[ignore = "Uses MyMemory and a visible test window containing page 14"]
 fn live_overlay() {
     let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
@@ -150,7 +267,8 @@ fn live_overlay() {
         worker: Worker::spawn(),
         epoch: 0,
         reading: None,
-        picking: false,
+        picking: None,
+        download: None,
         update: update::Updater::default(),
     };
     unsafe {
@@ -287,6 +405,7 @@ fn chapter() {
         };
         let id = worker.cancel();
         assert!(worker.submit(Job {
+            local: false,
             id,
             frame,
             lang: Language::Vertical,
@@ -329,12 +448,84 @@ fn chapter() {
 }
 
 #[test]
+#[ignore = "Requires local wave.bgra"]
+fn wave_dialogue() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let data = std::fs::read(dir.join("wave.bgra")).unwrap();
+    let frame = Frame::from_pixels(1109, 799, &data, true);
+    let job = Job {
+        local: false,
+        id: 1,
+        frame,
+        lang: Language::Vertical,
+        target: Target::Russian,
+    };
+    let labels = scan::Scanner::default().scan(&job, || true).unwrap();
+    let ink = Area {
+        x: 636,
+        y: 409,
+        w: 14,
+        h: 28,
+    };
+    let short = labels.iter().find(|c| c.ink.overlaps(ink)).unwrap();
+    assert_eq!(short.text, "え〜");
+    assert_eq!(
+        translate::short_reply(job.lang, job.target, &short.text).as_deref(),
+        Some("Э-э?")
+    );
+}
+#[test]
+#[ignore = "Requires local wave.bgra and OPUS models"]
+fn offline_page() {
+    let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+    let data = std::fs::read(dir.join("wave.bgra")).unwrap();
+    let worker = Worker::spawn();
+    for pass in 1..=2 {
+        let id = worker.cancel();
+        let now = Instant::now();
+        assert!(worker.submit(Job {
+            local: true,
+            id,
+            frame: Frame::from_pixels(1109, 799, &data, true),
+            lang: Language::Vertical,
+            target: Target::Russian
+        }));
+        let mut labels = Vec::new();
+        loop {
+            let (generation, event) = worker.events.recv_timeout(Duration::from_secs(40)).unwrap();
+            assert_eq!(id, generation);
+            match event {
+                Progress::Caption(c) => {
+                    println!("{:?} {}", now.elapsed(), c.text);
+                    labels.push(c)
+                }
+                Progress::Done(res) => {
+                    res.unwrap();
+                    break;
+                }
+            }
+        }
+        let shown = render(
+            &dir.join(format!("offline{pass}.bmp")),
+            &data,
+            1109,
+            799,
+            &labels,
+        );
+        println!("Shown {shown}/{}", labels.len());
+        assert!(labels.iter().any(|c| c.text == "Э-э?"));
+        assert!(shown >= 10);
+    }
+}
+
+#[test]
 #[ignore = "Requires a local 1166 x 795 capture with a two-column interjection"]
 fn short_dialogue() {
     let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
     let data = std::fs::read(dir.join("short.bgra")).unwrap();
     let frame = Frame::from_pixels(1166, 795, &data, true);
     let job = Job {
+        local: false,
         id: 1,
         frame,
         lang: Language::Vertical,
@@ -375,6 +566,7 @@ fn captures() {
     for (n, w, h) in [(1, 1191, 802), (2, 1289, 791)] {
         let data = std::fs::read(dir.join(format!("{n}.bgra"))).unwrap();
         let job = Job {
+            local: false,
             id: n,
             frame: Frame::from_pixels(w, h, &data, true),
             lang: Language::Vertical,
@@ -419,6 +611,7 @@ fn render_captures() {
         let id = worker.cancel();
         let start = Instant::now();
         assert!(worker.submit(Job {
+            local: false,
             id,
             frame: Frame::from_pixels(w, h, &data, true),
             lang: Language::Vertical,

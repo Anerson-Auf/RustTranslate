@@ -25,11 +25,13 @@ pub const PAUSE: usize = 11;
 pub const STOP: usize = 12;
 pub const UPDATE: usize = 13;
 pub const SETTINGS: usize = 14;
+pub const DOWNLOAD: usize = 27;
 pub const ACTION: u32 = WM_APP + 1;
 use crate::locale::{Settings, Target, tr};
 
 pub struct View {
     pub settings: Settings,
+    pub downloading: Option<u64>,
     pub preferences: bool,
     pub status: String,
     pub note: String,
@@ -63,12 +65,14 @@ impl View {
             20..=22 => id == self.settings.interface + 20,
             23 => self.settings.target == Target::English,
             24 => self.settings.target == Target::Russian,
+            25 => self.settings.local,
+            26 => !self.settings.local,
             _ => false,
         }
     }
 }
 thread_local! {
-    static VIEW:RefCell<View>=RefCell::new(View{settings:Settings::load(),preferences:false,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
+    static VIEW:RefCell<View>=RefCell::new(View{settings:Settings::load(),downloading:None,preferences:false,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
 }
 pub fn edit(f: impl FnOnce(&mut View)) {
     VIEW.with_borrow_mut(f)
@@ -106,6 +110,26 @@ fn title(id: usize, v: &View) -> String {
         20 => tr("System", "Система"),
         21 | 23 => "English",
         22 | 24 => "Русский",
+        25 => tr("Local model", "Локальная модель"),
+        26 => "MyMemory",
+        DOWNLOAD => {
+            if let Some(percent) = v.downloading {
+                return format!("{} · {percent}%", tr("Downloading", "Загрузка"));
+            }
+            let size = crate::local::missing(LANGS[v.settings.source], v.settings.target);
+            if size > 0 {
+                return format!(
+                    "{} · {} {}",
+                    tr("Download OPUS-MT", "Скачать OPUS-MT"),
+                    size.div_ceil(1_000_000),
+                    tr("MB", "МБ")
+                );
+            }
+            tr(
+                "OPUS-MT installed · Verify files",
+                "OPUS-MT установлена · Проверить файлы",
+            )
+        }
         _ => "",
     };
     if v.selected(id) {
@@ -136,7 +160,7 @@ fn panel(dc: HDC) {
         if v.preferences {
             label(
                 dc,
-                box_at(23, 65, 410, 22),
+                box_at(23, 49, 410, 22),
                 tr("App language", "Язык интерфейса"),
                 px(14),
                 LILAC,
@@ -145,19 +169,7 @@ fn panel(dc: HDC) {
             );
             label(
                 dc,
-                box_at(23, 139, 416, 22),
-                tr(
-                    "System follows the Windows display language.",
-                    "«Система» использует язык интерфейса Windows.",
-                ),
-                px(13),
-                MUTED,
-                false,
-                false,
-            );
-            label(
-                dc,
-                box_at(23, 181, 410, 22),
+                box_at(23, 119, 410, 22),
                 tr("Translate into", "Язык перевода"),
                 px(14),
                 LILAC,
@@ -166,11 +178,34 @@ fn panel(dc: HDC) {
             );
             label(
                 dc,
-                box_at(23, 258, 416, 22),
-                tr(
-                    "Select the source language on the main screen.",
-                    "Язык оригинала выбирается на главном экране.",
-                ),
+                box_at(23, 189, 416, 22),
+                tr("Translation engine", "Способ перевода"),
+                px(14),
+                LILAC,
+                true,
+                false,
+            );
+            label(
+                dc,
+                box_at(23, 257, 416, 24),
+                if v.settings.local {
+                    if v.settings.target == Target::Russian && v.settings.source != 0 {
+                        tr(
+                            "Offline · Russian via English · No daily limit",
+                            "Без сети · Через английский · Без суточного лимита",
+                        )
+                    } else {
+                        tr(
+                            "Offline · No daily limit",
+                            "Без сети · Без суточного лимита",
+                        )
+                    }
+                } else {
+                    tr(
+                        "Online · 5,000 characters a day",
+                        "Через интернет · 5 000 знаков в день",
+                    )
+                },
                 px(13),
                 MUTED,
                 false,
@@ -178,7 +213,7 @@ fn panel(dc: HDC) {
             );
             label(
                 dc,
-                box_at(23, 295, 416, 32),
+                box_at(23, 325, 416, 28),
                 &v.status,
                 px(13),
                 MUTED,
@@ -211,10 +246,17 @@ fn panel(dc: HDC) {
             label(
                 dc,
                 box_at(22, 312, 418, 20),
-                tr(
-                    "OCR runs locally. Only text is sent to MyMemory.",
-                    "Распознавание на ПК. В MyMemory уходит только текст.",
-                ),
+                if v.settings.local {
+                    tr(
+                        "OPUS-MT · Recognition and translation run locally.",
+                        "OPUS-MT · Распознавание и перевод на компьютере.",
+                    )
+                } else {
+                    tr(
+                        "OCR runs locally. Only text is sent to MyMemory.",
+                        "Распознавание на ПК. В MyMemory уходит только текст.",
+                    )
+                },
                 px(13),
                 MUTED,
                 false,
@@ -223,10 +265,17 @@ fn panel(dc: HDC) {
             label(
                 dc,
                 box_at(22, 333, 418, 20),
-                tr(
-                    "5,000 characters a day. Keep private data outside the area.",
-                    "Бесплатно до 5 000 знаков в день. Не выделяйте личные данные.",
-                ),
+                if v.settings.local {
+                    tr(
+                        "No daily limit. Manage language packs in Settings.",
+                        "Без суточного лимита. Языковые пакеты в настройках.",
+                    )
+                } else {
+                    tr(
+                        "5,000 characters a day. Keep private data outside the area.",
+                        "Бесплатно до 5 000 знаков в день. Не выделяйте личные данные.",
+                    )
+                },
                 px(13),
                 MUTED,
                 false,
@@ -629,11 +678,14 @@ impl Windows {
                 (PAUSE, 22, 262, 205, 36),
                 (STOP, 235, 262, 205, 36),
                 (UPDATE, 180, 368, 260, 30),
-                (20, 22, 94, 134, 38),
-                (21, 164, 94, 134, 38),
-                (22, 306, 94, 134, 38),
-                (23, 22, 210, 205, 38),
-                (24, 235, 210, 205, 38),
+                (20, 22, 74, 134, 36),
+                (21, 164, 74, 134, 36),
+                (22, 306, 74, 134, 36),
+                (23, 22, 144, 205, 36),
+                (24, 235, 144, 205, 36),
+                (25, 22, 214, 205, 36),
+                (26, 235, 214, 205, 36),
+                (DOWNLOAD, 22, 286, 418, 34),
             ] {
                 let name = view(|v| title(id, v));
                 CreateWindowExW(
@@ -664,15 +716,23 @@ impl Windows {
     pub fn refresh(&self) {
         unsafe {
             for id in [
-                1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE, SETTINGS, 20, 21, 22, 23, 24,
+                1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE, SETTINGS, 20, 21, 22, 23, 24, 25, 26,
+                DOWNLOAD,
             ] {
                 let button = GetDlgItem(self.main, id as i32);
-                let show = view(|v| id == UPDATE || id == SETTINGS || (id >= 20) == v.preferences);
+                let show = view(|v| match id {
+                    DOWNLOAD => v.preferences && (v.settings.local || v.downloading.is_some()),
+                    UPDATE | SETTINGS => true,
+                    _ => (id >= 20) == v.preferences,
+                });
                 ShowWindow(button, if show { SW_SHOWNA } else { SW_HIDE });
                 let name = view(|v| title(id, v));
                 SetWindowTextW(button, wide(&name).as_ptr());
                 if id == PAUSE || id == STOP {
                     EnableWindow(button, view(|v| v.active) as _);
+                }
+                if id == DOWNLOAD {
+                    EnableWindow(button, view(|v| v.downloading.is_none()) as _);
                 }
                 repaint(button);
             }
