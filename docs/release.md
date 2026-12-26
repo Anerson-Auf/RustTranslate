@@ -31,6 +31,14 @@ cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::
 cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::render_captures -- --ignored --exact --nocapture
 ```
 
+### Локальные модели и выбор области
+
+Тест `local::tests::install_models` загружает недостающие файлы для трёх языковых пар в каталог приложения (до 340 МБ). После этого `local::tests::offline` проверяет перевод на CPU без сети. В приложении те же файлы можно загрузить из настроек отдельно для каждой пары.
+
+Для проверки коротких японских реплик положите в `MANGA_PAGES` файлы BGRA без заголовка. `checks::short_dialogue` использует `short.bgra` (1166 × 795), `checks::wave_dialogue` — `wave.bgra` (1109 × 799). Тест `checks::offline_page` дважды переводит второй кадр локально и сохраняет `offline1.bmp` и `offline2.bmp`.
+
+Тест `checks::reselect_after_minimize` создаёт временное окно читалки и проверяет повторное выделение и возврат фокуса. Он меняет активное окно. Запускайте его отдельно на свободном рабочем столе.
+
 ## Выпуск Windows x64
 
 1. Обновите версию в `Cargo.toml` и `Cargo.lock`. Проверьте тесты и Clippy. Отправьте проверенный commit в `main`, сверьтесь с `git ls-remote --tags origin` и отправьте новый тег `vX.Y.Z`.

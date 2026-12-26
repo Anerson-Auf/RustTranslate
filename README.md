@@ -34,13 +34,24 @@
 
 <p align="center"><img src="docs/settings.png" width="462" alt="App language and translation language settings"></p>
 
-## What happens to a page
+## Translation engines
 
-[PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) run locally on the CPU. The installer includes the models. RustTranslate waits for scrolling to stop and runs OCR on one background thread. It caches the last six recognition results and up to 1,024 translations in memory.
+Choose the source language on the main screen. Open **Settings → Translation engine** and choose a mode. The app remembers your choice. If you have never chosen an engine, RustTranslate uses the local model when all required files are present and MyMemory otherwise.
 
-RustTranslate translates a small set of common Japanese replies locally. These replies and cached translations remain available when the daily quota runs out.
+| Mode | How it works |
+| --- | --- |
+| **Local model** | Select **Download OPUS-MT** once. Text stays on your computer. There is no daily limit and no automatic fallback to the online service. |
+| **MyMemory** | Sends recognized text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php). The anonymous [usage limit](https://mymemory.translated.net/doc/usagelimits.php) is 5,000 characters a day. Common short Japanese replies can be translated locally. |
 
-Other lines need an internet connection. [MyMemory](https://mymemory.translated.net/doc/spec.php) receives recognized text and the language pair. Screenshots stay on your computer. RustTranslate uses the anonymous service, which has a [usage limit](https://mymemory.translated.net/doc/usagelimits.php) of 5,000 characters a day.
+The CPU models translate [Japanese](https://huggingface.co/Xenova/opus-mt-ja-en) and [Korean](https://huggingface.co/Xenova/opus-mt-ko-en) into English. Russian output uses the [English → Russian](https://huggingface.co/Xenova/opus-mt-en-ru) model. This extra step can lose context, especially in names or longer dialogue. Captions appear as they are translated. A full page can take tens of seconds on CPU. You can scroll while it translates.
+
+## Storage and privacy
+
+[PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) run on a background thread. Screenshots stay in memory. RustTranslate remembers up to six recognition results and 1,024 translations across both modes. Each cache evicts its oldest entry when full. Both caches disappear on exit.
+
+Idle translation models unload after a minute. Downloaded files remain in `%LOCALAPPDATA%\RustTranslate\models` (about 225 MB for Japanese → Russian or 340 MB for all pairs). To free the disk space, close the app and remove the language pack folders you no longer need.
+
+If Windows keeps another window in front after selection, click the reader to start. RustTranslate stops capturing when you minimize the reader or switch to another window.
 
 <strong>Pause before switching browser tabs.</strong> The selection follows a window and fixed screen coordinates. A different tab can occupy the same window. Keep private messages and the address bar outside the selection. If you move the reader, select the area again.
 
