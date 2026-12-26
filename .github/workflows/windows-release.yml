@@ -26,7 +26,7 @@ jobs:
         run: |
           $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
           if ("v$version" -cne $env:GITHUB_REF_NAME) { throw 'Tag and Cargo.toml differ' }
-          cargo test --locked -p rusttranslate --bin rusttranslate -- --test-threads=1
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p rusttranslate --bin rusttranslate -- --test-threads=1
           if ($LASTEXITCODE) { throw 'Tests failed' }
           cargo build --locked --release -p rusttranslate --bin rusttranslate --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Build failed' }

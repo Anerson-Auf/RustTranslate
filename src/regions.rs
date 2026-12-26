@@ -61,7 +61,7 @@ impl Frame {
                 r = r.max(x);
                 t = t.min(y);
                 b = b.max(y);
-                let mut visit = |j| {
+                let mut visit = |j: usize| {
                     if !seen[j]
                         && if dark {
                             self.gray[j] < 42
@@ -126,7 +126,7 @@ impl Frame {
                         ink += 1;
                     }
                     outside |= x == l || x == r || y == t || y == b;
-                    let mut add = |j| {
+                    let mut add = |j: usize| {
                         if !mask[j] {
                             mask[j] = true;
                             island.push(j)
