@@ -1,3 +1,4 @@
+use crate::hotkey::Shortcut;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -79,6 +80,8 @@ impl Face {
 }
 #[derive(Clone, Copy)]
 pub struct Settings {
+    pub manual: bool,
+    pub shortcut: Shortcut,
     pub mode: Mode,
     pub font: Face,
     pub provider: Provider,
@@ -110,6 +113,16 @@ impl Settings {
             .filter(|n| *n < 4 && (*n != 0 || target != Target::English))
             .unwrap_or(1) as usize;
         Self {
+            manual: value["manual"].as_bool().unwrap_or(false),
+            shortcut: value["shortcut"]["modifiers"]
+                .as_u64()
+                .and_then(|m| {
+                    Shortcut::new(
+                        u32::try_from(m).ok()?,
+                        u16::try_from(value["shortcut"]["key"].as_u64()?).ok()?,
+                    )
+                })
+                .unwrap_or_default(),
             mode: Mode::ALL
                 .into_iter()
                 .find(|m| Some(m.name()) == value["mode"].as_str())
@@ -171,6 +184,7 @@ impl Settings {
         serde_json::to_writer_pretty(
             tmp.as_file(),
             &json!({"interface":(["system","en","ru"][self.interface]),"target":self.target.code(),"source":self.source,
+                "manual":self.manual, "shortcut":{"modifiers":self.shortcut.mods,"key":self.shortcut.key},
                 "mode":self.mode.name(),"font":self.font.name(),"engine": self.provider.code()}),
         )?;
         tmp.persist(file)?;
@@ -180,6 +194,9 @@ impl Settings {
 
 #[test]
 fn respects_explicit_language_and_rejects_bad_source() {
+    let legacy = Settings::parse(json!({"shortcut":{"modifiers":0,"key":65}}), false);
+    assert!(!legacy.manual);
+    assert_eq!(legacy.shortcut, Shortcut::default());
     assert_eq!(Settings::parse(Value::Null, true).target, Target::Russian);
     assert_eq!(Settings::parse(Value::Null, false).target, Target::English);
     let s = Settings::parse(json!({"interface":"en","target":"ru","source":999}), true);
@@ -209,6 +226,8 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
             Provider::Opus
         };
         Settings {
+            manual: true,
+            shortcut: Shortcut::new(0, 119).unwrap(),
             mode: Mode::Native,
             font: Face::Comic,
             provider,
@@ -220,6 +239,8 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
         .unwrap();
         let value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let saved = Settings::parse(value, false);
+        assert!(saved.manual);
+        assert_eq!(saved.shortcut.name(), "F8");
         assert_eq!(saved.provider, provider);
         assert_eq!((saved.mode, saved.font), (Mode::Native, Face::Comic));
         assert_eq!(

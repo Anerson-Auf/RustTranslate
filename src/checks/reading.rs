@@ -69,6 +69,16 @@ impl Reader {
         job.id
     }
 
+    fn no_capture(&mut self, visible: bool) -> Display {
+        self.app
+            .advance(
+                |_| visible,
+                |_| panic!("unexpected thumbnail"),
+                |_, _| panic!("unexpected capture"),
+            )
+            .unwrap()
+    }
+
     fn caption(&self, id: u64, text: &str) {
         let rect = Area {
             x: 30,
@@ -89,6 +99,72 @@ impl Reader {
 
 const WHITE: [u8; 4] = [255; 4];
 const BLACK: [u8; 4] = [0; 4];
+
+#[test]
+fn shortcut_reads_once_and_keeps_results_through_popups_and_page_changes() {
+    let mut r = Reader::new();
+    edit(|v| v.settings.manual = true);
+    for _ in 0..10 {
+        assert_eq!(r.no_capture(true), Display::Idle);
+    }
+    r.app.request_reread();
+    assert_eq!(r.tick(WHITE), Display::Show);
+    let id = r.jobs.try_recv().unwrap().unwrap().id;
+    assert_eq!(r.no_capture(false), Display::Hide);
+    r.caption(id, "Первая");
+    assert_eq!(r.no_capture(false), Display::Idle);
+    assert_eq!(r.no_capture(true), Display::Show);
+    for _ in 0..12 {
+        assert_eq!(r.no_capture(true), Display::Idle);
+    }
+    assert_eq!(r.tick(BLACK), Display::Idle);
+    assert_eq!(view(|v| v.captions[0].text.clone()), "Первая");
+    r.app.toggle_pause();
+    assert_eq!(r.no_capture(true), Display::Idle);
+    r.app.toggle_pause();
+    assert_eq!(r.no_capture(true), Display::Show);
+    assert!(r.jobs.try_recv().is_err());
+    r.app.request_reread();
+    r.caption(id, "Старый ответ");
+    assert_eq!(r.tick(BLACK), Display::Show);
+    let new = r.jobs.try_recv().unwrap().unwrap();
+    assert!(new.id > id && new.frame.gray[0] == 0);
+    r.caption(new.id, "Вторая");
+    assert_eq!(r.no_capture(true), Display::Repaint);
+    assert!(view(
+        |v| v.captions.len() == 1 && v.captions[0].text == "Вторая"
+    ));
+}
+
+#[test]
+fn busy_worker_preserves_the_requested_snapshot_and_empty_result_waits_for_a_key() {
+    let mut r = Reader::new();
+    edit(|v| v.settings.manual = true);
+    r.app.worker.prepare(Provider::Opus);
+    r.app.request_reread();
+    assert_eq!(r.tick(WHITE), Display::Idle);
+    assert!(r.jobs.try_recv().unwrap().is_none());
+    assert_eq!(r.no_capture(true), Display::Show);
+    let job = r.jobs.try_recv().unwrap().unwrap();
+    assert_eq!(job.frame.gray[0], 255);
+    r.replies.send((job.id, Progress::Done(Ok(())))).unwrap();
+    assert_eq!(r.no_capture(true), Display::Repaint);
+    assert!(r.app.reading.as_ref().unwrap().change.retry_at.is_none());
+    assert!(r.jobs.try_recv().is_err());
+}
+
+#[test]
+fn auto_rechecks_the_returning_page_before_showing_a_hidden_translation() {
+    let mut r = Reader::new();
+    let id = r.settle(WHITE);
+    r.app.reading.as_mut().unwrap().change.hidden = true;
+    r.caption(id, "Готово");
+    assert_eq!(r.tick(WHITE), Display::Show);
+    assert_eq!(view(|v| v.captions.len()), 1);
+    r.app.reading.as_mut().unwrap().change.hidden = true;
+    assert_eq!(r.tick(BLACK), Display::Hide);
+    assert!(view(|v| v.captions.is_empty()));
+}
 
 #[test]
 fn scroll_pause_and_focus_changes_drop_stale_captions_and_errors() {

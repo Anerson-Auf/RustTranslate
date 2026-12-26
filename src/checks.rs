@@ -171,6 +171,55 @@ fn horizontal_ocr() {
 }
 
 #[test]
+#[ignore = "Registers temporary shortcuts on a hidden RustTranslate window"]
+fn rebind_selected_area() {
+    let app = App {
+        win: Windows::create().unwrap(),
+        worker: Worker::spawn(),
+        epoch: 0,
+        reading: None,
+        picking: None,
+        download: None,
+        update: update::Updater::default(),
+    };
+    edit(|v| v.active = true);
+    let chord = |key| hotkey::Shortcut::new(MOD_CONTROL | MOD_SHIFT | MOD_ALT, key).unwrap();
+    app.set_shortcut(Some(chord(VK_F19)));
+    assert!(view(|v| v
+        .binding
+        .as_ref()
+        .unwrap()
+        .accepts(hotkey::SLOT_A)));
+    let busy = hotkey::Registration::bind(app.win.picker, chord(VK_F20), None).unwrap();
+    app.set_shortcut(Some(chord(VK_F20)));
+    assert!(view(|v| v
+        .binding
+        .as_ref()
+        .unwrap()
+        .accepts(hotkey::SLOT_A)
+        && v.settings.shortcut == chord(VK_F19)));
+    drop(busy);
+    app.set_shortcut(Some(chord(VK_F20)));
+    assert!(view(|v| v
+        .binding
+        .as_ref()
+        .unwrap()
+        .accepts(hotkey::SLOT_B)
+        && v.settings.shortcut == chord(VK_F20)));
+    let freed = hotkey::Registration::bind(app.win.picker, chord(VK_F19), None).unwrap();
+    drop(freed);
+    edit(|v| {
+        v.active = false;
+        v.binding = None;
+    });
+    unsafe {
+        DestroyWindow(app.win.main);
+        DestroyWindow(app.win.overlay);
+        DestroyWindow(app.win.picker);
+    }
+}
+
+#[test]
 #[ignore = "Uses a temporary native reader window"]
 fn reselect_after_minimize() {
     let mut app = App {

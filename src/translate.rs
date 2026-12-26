@@ -248,12 +248,24 @@ impl Worker {
             let _ = sender.try_send(None);
         }
     }
+    #[cfg(test)]
     pub fn submit(&self, job: Job) -> bool {
+        self.enqueue(job).is_ok()
+    }
+
+    pub fn enqueue(&self, job: Job) -> Result<(), Job> {
         self.gpu
             .store(job.provider == Provider::Qwen, Ordering::Release);
-        self.jobs
-            .as_ref()
-            .is_some_and(|sender| sender.try_send(Some(job)).is_ok())
+        let Some(sender) = self.jobs.as_ref() else {
+            return Err(job);
+        };
+        match sender.try_send(Some(job)) {
+            Ok(()) => Ok(()),
+            Err(
+                mpsc::TrySendError::Full(Some(job)) | mpsc::TrySendError::Disconnected(Some(job)),
+            ) => Err(job),
+            Err(_) => unreachable!(),
+        }
     }
 }
 impl Drop for Worker {

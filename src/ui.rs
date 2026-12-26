@@ -30,10 +30,16 @@ pub const QWEN: usize = 28;
 pub const APPEARANCE: usize = 29;
 pub const REREAD: usize = 38;
 pub const NEW_CHAPTER: usize = 39;
+pub const AUTO: usize = 15;
+pub const MANUAL: usize = 16;
+pub const REBIND: usize = 17;
 pub const ACTION: u32 = WM_APP + 1;
+pub const DEACTIVATE: u32 = WM_APP + 2;
 use crate::locale::{Face, Mode, Provider, Settings, Target, tr};
 
 pub struct View {
+    pub recording: bool,
+    pub binding: Option<crate::hotkey::Registration>,
     pub settings: Settings,
     pub downloading: Option<u64>,
     pub preferences: bool,
@@ -51,8 +57,23 @@ pub struct View {
 
 impl View {
     pub fn hint(&self) -> &'static str {
-        if self.paused {
+        if self.recording {
+            tr(
+                "Press a shortcut or F-key. Esc cancels.",
+                "Нажмите сочетание или F-клавишу. Esc — отмена.",
+            )
+        } else if self.paused {
             tr("Paused. Showing the original", "Пауза. На экране оригинал")
+        } else if self.settings.manual && self.active {
+            tr(
+                "Press your shortcut in the reader to translate",
+                "Нажмите клавишу перевода в окне читалки",
+            )
+        } else if self.settings.manual {
+            tr(
+                "Select an area, then use your shortcut on each page",
+                "Выделите область и нажимайте клавишу на каждой странице",
+            )
         } else if self.active {
             tr(
                 "Switch back to your reader to continue",
@@ -67,6 +88,9 @@ impl View {
     }
     pub fn selected(&self, id: usize) -> bool {
         match id {
+            AUTO => !self.settings.manual,
+            MANUAL => self.settings.manual,
+            REBIND => self.recording,
             1..=4 => id == self.settings.source + 1,
             30..=32 => self.settings.mode == Mode::ALL[id - 30],
             33..=35 => self.settings.font == Face::ALL[id - 33],
@@ -81,7 +105,7 @@ impl View {
     }
 }
 thread_local! {
-    static VIEW:RefCell<View>=RefCell::new(View{settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
+    static VIEW:RefCell<View>=RefCell::new(View{recording:false,binding:None,settings:Settings::load(),downloading:None,preferences:false,typography:false,canvas:None,status:String::new(),note:String::new(),captions:Vec::new(),update:String::new(),drag:None,hover:0,active:false,paused:false});
 }
 pub fn edit(f: impl FnOnce(&mut View)) {
     VIEW.with_borrow_mut(f)
@@ -119,7 +143,31 @@ fn title(id: usize, v: &View) -> String {
         30..=32 => Mode::ALL[id - 30].name(),
         33..=35 => Face::ALL[id - 33].name(),
         NEW_CHAPTER => tr("New chapter   Ctrl+Alt+N", "Новая глава   Ctrl+Alt+N"),
-        REREAD => tr("Retry   Ctrl+Alt+R", "Повторить   Ctrl+Alt+R"),
+        AUTO => tr("Auto", "Авто"),
+        MANUAL => tr("On key", "По клавише"),
+        REBIND if v.recording => tr("Press keys…", "Нажмите клавиши…"),
+        REBIND => {
+            let name = v.settings.shortcut.name();
+            if name.len() > 12 {
+                return name;
+            }
+            return format!("{}   {}", tr("Key", "Клавиша"), name);
+        }
+        REREAD => {
+            let name = v.settings.shortcut.name();
+            if name.len() > 14 {
+                return tr("Translate selected area", "Перевести область").into();
+            }
+            return format!(
+                "{}   {}",
+                if v.settings.manual {
+                    tr("Translate", "Перевести")
+                } else {
+                    tr("Retry", "Повторить")
+                },
+                v.settings.shortcut.name()
+            );
+        }
         SETTINGS if v.preferences => tr("Done", "Готово"),
         SETTINGS => tr("Settings", "Настройки"),
         20 => tr("System", "Система"),
@@ -359,43 +407,22 @@ fn panel(dc: HDC) {
             );
             label(
                 dc,
-                box_at(22, 312, 418, 20),
-                if v.settings.provider == Provider::Qwen {
-                    tr(
-                        "Qwen3 4B · Direct translation on your GPU.",
-                        "Qwen3 4B · Прямой перевод на видеокарте.",
-                    )
-                } else if v.settings.provider == Provider::Opus {
-                    tr(
-                        "OPUS-MT · Recognition and translation run locally.",
-                        "OPUS-MT · Распознавание и перевод на компьютере.",
-                    )
-                } else {
-                    tr(
-                        "OCR runs locally. Only text is sent to MyMemory.",
-                        "Распознавание на ПК. В MyMemory уходит только текст.",
-                    )
+                box_at(23, 339, 417, 21),
+                match v.settings.provider {
+                    Provider::Qwen => tr(
+                        "Qwen3 4B · Offline on GPU",
+                        "Qwen3 4B · Без сети, на видеокарте",
+                    ),
+                    Provider::Opus => tr(
+                        "OPUS-MT · Offline on CPU",
+                        "OPUS-MT · Без сети, на процессоре",
+                    ),
+                    Provider::MyMemory => tr(
+                        "MyMemory · Sends text online · 5,000 characters per day",
+                        "MyMemory · Отправляет текст в сеть · 5 000 знаков в день",
+                    ),
                 },
-                px(13),
-                MUTED,
-                false,
-                false,
-            );
-            label(
-                dc,
-                box_at(22, 333, 418, 20),
-                if v.settings.provider != Provider::MyMemory {
-                    tr(
-                        "No daily limit. Manage language packs in Settings.",
-                        "Без суточного лимита. Языковые пакеты в настройках.",
-                    )
-                } else {
-                    tr(
-                        "5,000 characters a day. Keep private data outside the area.",
-                        "Бесплатно до 5 000 знаков в день. Не выделяйте личные данные.",
-                    )
-                },
-                px(13),
+                px(12),
                 MUTED,
                 false,
                 false,
@@ -665,6 +692,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         let kind = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         match msg {
             WM_ERASEBKGND => return 1,
+            WM_ACTIVATEAPP if kind == 1 && wp == 0 => {
+                PostMessageW(hwnd, DEACTIVATE, 0, 0);
+            }
             WM_COMMAND if kind == 1 => {
                 PostMessageW(hwnd, ACTION, wp & 65535, 0);
                 return 0;
@@ -813,6 +843,9 @@ impl Windows {
                 (SELECT, 22, 210, 418, 44),
                 (PAUSE, 22, 262, 205, 36),
                 (STOP, 235, 262, 205, 36),
+                (AUTO, 22, 307, 92, 32),
+                (MANUAL, 122, 307, 125, 32),
+                (REBIND, 255, 307, 185, 32),
                 (UPDATE, 180, 368, 260, 30),
                 (20, 22, 74, 134, 36),
                 (21, 164, 74, 134, 36),
@@ -862,6 +895,9 @@ impl Windows {
                 STOP,
                 UPDATE,
                 SETTINGS,
+                AUTO,
+                MANUAL,
+                REBIND,
                 20,
                 21,
                 22,

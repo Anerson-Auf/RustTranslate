@@ -2,6 +2,7 @@
 mod art;
 mod chapter;
 mod draw;
+mod hotkey;
 mod local;
 mod locale;
 mod stamp;
@@ -37,6 +38,9 @@ struct Change {
     retry_at: Option<Instant>,
     retried: bool,
     force: bool,
+    requested: Option<Instant>,
+    pending: Option<Snapshot>,
+    hidden: bool,
 }
 impl Change {
     fn sample(&mut self, data: Vec<u8>) -> bool {
@@ -99,6 +103,52 @@ struct App {
 }
 
 impl App {
+    fn set_shortcut(&self, key: Option<hotkey::Shortcut>) {
+        edit(|v| {
+            v.recording = false;
+            let Some(key) = key else {
+                v.status = tr(
+                    "Use an F-key or a combination with Ctrl or Alt",
+                    "Выберите F-клавишу или сочетание с Ctrl или Alt",
+                )
+                .into();
+                return;
+            };
+            if key == v.settings.shortcut && v.binding.is_some() {
+                v.status.clear();
+                return;
+            }
+            let binding = match hotkey::Registration::bind(self.win.main, key, v.binding.as_ref()) {
+                Ok(binding) => binding,
+                Err(message) => {
+                    v.status = message.into();
+                    return;
+                }
+            };
+            let mut settings = v.settings;
+            settings.shortcut = key;
+            if settings.save().is_err() {
+                v.status = tr(
+                    "Could not save this shortcut",
+                    "Не удалось сохранить сочетание",
+                )
+                .into();
+                return;
+            }
+            v.settings = settings;
+            v.binding = v.active.then_some(binding);
+            v.status = format!(
+                "{}  {}",
+                tr("Translation shortcut", "Клавиша перевода"),
+                key.name()
+            );
+        });
+        self.win.refresh();
+    }
+    fn cancel_recording(&self) {
+        edit(|v| v.recording = false);
+        self.win.refresh();
+    }
     fn reset_page(&mut self, change: Change) {
         self.epoch = self.worker.cancel();
         if let Some(read) = &mut self.reading {
@@ -119,18 +169,28 @@ impl App {
         }
     }
     fn request_reread(&mut self) {
+        let manual = view(|v| v.settings.manual);
         self.reset_page(Change {
-            force: true,
+            force: !manual,
+            requested: manual.then(Instant::now),
             ..Default::default()
         });
         edit(|v| {
             v.paused = false;
-            v.status = tr("Reading again", "Повторное чтение").into()
+            v.status.clear()
         });
     }
     fn toggle_pause(&mut self) {
-        self.worker.stop_gpu_load();
-        self.reset_page(Change::default());
+        if view(|v| v.settings.manual) {
+            if let Some(read) = &mut self.reading {
+                read.change.hidden = true;
+                read.change.requested = None;
+                read.change.pending = None;
+            }
+        } else {
+            self.worker.stop_gpu_load();
+            self.reset_page(Change::default());
+        }
         edit(|v| {
             v.paused = !v.paused;
             v.status.clear()
@@ -143,6 +203,8 @@ impl App {
         self.picking = None;
         self.reading = None;
         edit(|v| {
+            v.binding = None;
+            v.recording = false;
             v.active = false;
             v.paused = false;
             v.drag = None;
@@ -158,7 +220,37 @@ impl App {
         self.win.refresh();
     }
     fn action(&mut self, id: usize) {
+        if id != REBIND {
+            edit(|v| v.recording = false);
+        }
         match id {
+            REBIND => {
+                edit(|v| {
+                    v.status.clear();
+                    v.recording = !v.recording;
+                });
+                unsafe {
+                    SetFocus(GetDlgItem(self.win.main, REBIND as i32));
+                }
+            }
+            AUTO | MANUAL => {
+                let manual = id == MANUAL;
+                if view(|v| v.settings.manual != manual) {
+                    self.clear();
+                    if manual {
+                        self.worker.stop_gpu_load();
+                    }
+                    edit(|v| {
+                        v.settings.manual = manual;
+                        v.status.clear();
+                        if v.settings.save().is_err() {
+                            v.status =
+                                tr("Could not save settings", "Не удалось сохранить настройки")
+                                    .into();
+                        }
+                    });
+                }
+            }
             SETTINGS => {
                 edit(|v| {
                     v.preferences = !v.preferences;
@@ -292,10 +384,13 @@ impl App {
                     return;
                 }
                 self.clear();
-                self.worker.prepare(s.provider);
+                if !s.manual {
+                    self.worker.prepare(s.provider);
+                }
                 self.reading = None;
                 self.picking = Some(false);
                 edit(|v| {
+                    v.binding = None;
                     v.preferences = false;
                     v.typography = false;
                     v.active = false;
@@ -338,6 +433,9 @@ impl App {
                 self.request_reread();
                 unsafe {
                     ShowWindow(self.win.overlay, SW_HIDE);
+                    if GetForegroundWindow() == self.win.main {
+                        SetForegroundWindow(self.reading.as_ref().unwrap().owner);
+                    }
                     ShowWindow(self.win.main, SW_SHOWMINNOACTIVE);
                 }
             }
@@ -446,19 +544,38 @@ impl App {
                 edit(|v| {
                     v.active = true;
                     v.drag = None;
-                    v.status.clear()
+                    v.status.clear();
+                    match hotkey::Registration::bind(self.win.main, v.settings.shortcut, None) {
+                        Ok(binding) => v.binding = Some(binding),
+                        Err(message) => v.status = message.into(),
+                    }
                 });
                 self.win.refresh();
                 if let Some(read) = &mut self.reading
-                    && unsafe { GetForegroundWindow() } != read.owner
+                    && (unsafe { GetForegroundWindow() } != read.owner
+                        || view(|v| v.settings.manual || v.binding.is_none()))
                 {
                     read.clear = Some(Instant::now() + Duration::from_secs(3));
                     edit(|v| {
-                        v.note = tr(
-                            "Click your reader to begin",
-                            "Щёлкните в окне читалки для начала",
-                        )
-                        .into()
+                        v.note = if v.binding.is_none() {
+                            tr(
+                                "Shortcut busy. Change it in RustTranslate",
+                                "Клавиша занята. Смените её в RustTranslate",
+                            )
+                            .into()
+                        } else if v.settings.manual {
+                            format!(
+                                "{}   {}",
+                                tr("Translate in the reader", "Перевести в читалке"),
+                                v.settings.shortcut.name()
+                            )
+                        } else {
+                            tr(
+                                "Click your reader to begin",
+                                "Щёлкните в окне читалки для начала",
+                            )
+                            .into()
+                        };
                     });
                     unsafe {
                         ShowWindow(self.win.overlay, SW_SHOWNOACTIVATE);
@@ -540,19 +657,54 @@ impl App {
         let Some(read) = &mut self.reading else {
             return Some(Display::Idle);
         };
+        let manual = view(|v| v.settings.manual);
+        if manual && read.submitted.is_none() && read.change.requested.is_none() {
+            if read.clear.is_some_and(|time| Instant::now() >= time) {
+                read.clear = None;
+                edit(|v| v.note.clear());
+                return Some(Display::Hide);
+            }
+            return Some(Display::Idle);
+        }
         if view(|v| v.paused) || !visible(read) {
+            if manual
+                || (read.submitted.is_some()
+                    && !read.owner.is_null()
+                    && unsafe { GetForegroundWindow() == read.owner && IsIconic(read.owner) == 0 })
+            {
+                if read
+                    .change
+                    .requested
+                    .is_some_and(|start| start.elapsed() >= Duration::from_secs(2))
+                {
+                    read.change.requested = None;
+                    read.change.pending = None;
+                    edit(|v| {
+                        v.status = tr(
+                            "Uncover the reader and try again",
+                            "Откройте читалку и повторите",
+                        )
+                        .into()
+                    });
+                }
+                return Some(if std::mem::replace(&mut read.change.hidden, true) {
+                    Display::Idle
+                } else {
+                    Display::Hide
+                });
+            }
             if read.change.last.is_empty() && read.clear.is_none_or(|t| Instant::now() <= t) {
                 return Some(Display::Idle);
             }
             self.reset_page(Change::default());
             return Some(Display::Hide);
         }
-        if read.change.sample(thumbnail(read.area)?) {
+        if !manual && read.change.sample(thumbnail(read.area)?) {
             let change = std::mem::take(&mut read.change);
             self.reset_page(change);
             return Some(Display::Hide);
         }
-        if read.change.stable < 2 {
+        if !manual && read.change.stable < 2 {
             return Some(Display::Idle);
         }
 
@@ -573,8 +725,16 @@ impl App {
             .filter_map(|(id, event)| (id == self.epoch).then_some(event))
             .collect();
         let submitting = read.submitted.is_none();
-        if submitting || !events.is_empty() || read.change.stable.is_multiple_of(4) {
-            let current = snapshot(read.area, submitting)?;
+        let returning = read.change.hidden;
+        if submitting
+            || (!manual
+                && (returning || !events.is_empty() || read.change.stable.is_multiple_of(4)))
+        {
+            let mut current = if let Some(pending) = read.change.pending.take() {
+                pending
+            } else {
+                snapshot(read.area, submitting)?
+            };
             if !visible(read)
                 || read.submitted.as_ref().is_some_and(|stamp| {
                     !view(|v| {
@@ -590,6 +750,10 @@ impl App {
                     })
                 })
             {
+                if manual {
+                    read.change.hidden = true;
+                    return Some(Display::Hide);
+                }
                 self.reset_page(Change::default());
                 return Some(Display::Hide);
             }
@@ -597,7 +761,7 @@ impl App {
                 let job = Job {
                     provider: view(|v| v.settings.provider),
                     id: self.epoch,
-                    frame: current.frame?,
+                    frame: current.frame.take()?,
                     lang: view(|v| LANGS[v.settings.source]),
                     target: view(|v| v.settings.target),
                 };
@@ -606,19 +770,23 @@ impl App {
                 if read.change.force {
                     self.worker.reread(self.epoch);
                 }
-                if !self.worker.submit(job) {
+                if let Err(job) = self.worker.enqueue(job) {
+                    if manual {
+                        current.frame = Some(job.frame);
+                        read.change.pending = Some(current);
+                    }
                     return Some(Display::Idle);
                 }
+                read.change.requested = None;
+                read.change.hidden = false;
+                read.clear = None;
                 read.change.force = false;
                 read.submitted = Some(current.stamp);
                 edit(|v| {
                     v.canvas = canvas;
                     v.note = if v.settings.provider == Provider::Qwen && self.worker.starting_gpu()
                     {
-                        tr(
-                            "Loading Qwen3… You can turn the page",
-                            "Загружаю Qwen3… Можно листать дальше",
-                        )
+                        tr("Loading Qwen3…", "Загружаю Qwen3…")
                     } else {
                         tr(
                             "Reading text…    Ctrl + Alt + Z to pause",
@@ -639,7 +807,8 @@ impl App {
                     v.note.clear()
                 }
                 Progress::Done(res) => {
-                    let retry = v.captions.is_empty()
+                    let retry = !manual
+                        && v.captions.is_empty()
                         && !read.change.retried
                         && (res.is_ok() || v.settings.provider != Provider::MyMemory);
                     if retry {
@@ -650,11 +819,14 @@ impl App {
                     }
                     v.note = match res {
                         Err(e) => e.to_string(),
-                        Ok(_) if v.captions.is_empty() => tr(
-                            "No text. Zoom in or retry with Ctrl + Alt + R",
-                            "Нет текста. Увеличьте масштаб или нажмите Ctrl + Alt + R",
-                        )
-                        .into(),
+                        Ok(_) if v.captions.is_empty() => format!(
+                            "{}   {}",
+                            tr(
+                                "No text. Zoom in and retry",
+                                "Нет текста. Увеличьте и повторите"
+                            ),
+                            v.settings.shortcut.name()
+                        ),
                         _ => String::new(),
                     };
                     if !v.note.is_empty() {
@@ -669,7 +841,8 @@ impl App {
             edit(|v| v.note.clear());
             display = Display::Repaint;
         }
-        Some(display)
+        read.change.hidden = false;
+        Some(if returning { Display::Show } else { display })
     }
     fn poll_download(&mut self) {
         use std::sync::mpsc::TryRecvError;
@@ -712,7 +885,6 @@ impl App {
                 (SELECT, b'S'),
                 (PAUSE, b'Z'),
                 (STOP, b'X'),
-                (REREAD, b'R'),
                 (NEW_CHAPTER, b'N'),
             ] {
                 if RegisterHotKey(
@@ -739,8 +911,58 @@ impl App {
             }
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if view(|v| v.recording) {
+                    match msg.message {
+                        DEACTIVATE => {
+                            self.cancel_recording();
+                            continue;
+                        }
+                        WM_HOTKEY => {
+                            self.set_shortcut(hotkey::Shortcut::new(
+                                (msg.lParam as u32) & 0xffff,
+                                (msg.lParam as u32 >> 16) as u16,
+                            ));
+                            continue;
+                        }
+                        WM_KEYDOWN | WM_SYSKEYDOWN => {
+                            let key = msg.wParam as u16;
+                            if msg.lParam & (1 << 30) != 0
+                                || matches!(
+                                    key,
+                                    VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN
+                                )
+                            {
+                                continue;
+                            }
+                            if key == VK_ESCAPE {
+                                self.cancel_recording();
+                            } else {
+                                self.set_shortcut(hotkey::Shortcut::new(
+                                    hotkey::Shortcut::current_modifiers(),
+                                    key,
+                                ));
+                            }
+                            continue;
+                        }
+                        WM_LBUTTONDOWN | WM_RBUTTONDOWN
+                            if GetDlgCtrlID(msg.hwnd) != REBIND as i32 =>
+                        {
+                            self.cancel_recording()
+                        }
+                        _ => {}
+                    }
+                }
                 match msg.message {
                     WM_TIMER if msg.hwnd == main => self.tick(),
+                    WM_HOTKEY if matches!(msg.wParam, hotkey::SLOT_A | hotkey::SLOT_B) => {
+                        if view(|v| v.binding.as_ref().is_some_and(|b| b.accepts(msg.wParam)))
+                            && self.reading.as_ref().is_some_and(|r| {
+                                GetForegroundWindow() == r.owner || GetForegroundWindow() == main
+                            })
+                        {
+                            self.action(REREAD);
+                        }
+                    }
                     ACTION | WM_HOTKEY => self.action(msg.wParam),
                     WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize => {
                         if view(|v| v.preferences && v.typography) {
@@ -774,6 +996,7 @@ impl App {
                 }
             }
             self.clear();
+            edit(|v| v.binding = None);
             DestroyWindow(self.win.overlay);
             DestroyWindow(self.win.picker);
             DestroyWindow(self.win.main);
