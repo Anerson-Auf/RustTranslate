@@ -251,6 +251,65 @@ fn horizontal_ocr() {
 }
 
 #[test]
+#[ignore = "Registers a temporary shortcut on a hidden RustTranslate overlay"]
+fn clean_paging_shortcut() {
+    let win = Windows::create().unwrap();
+    let ink = Area {
+        x: 120,
+        y: 88,
+        w: 75,
+        h: 48,
+    };
+    edit(|v| {
+        v.settings.mode = Mode::Clean;
+        v.canvas = Some(art::Canvas::new(&Frame::from_pixels(
+            400,
+            225,
+            &vec![255; 400 * 225 * 4],
+            true,
+        )));
+        v.captions.push(translate::Caption {
+            ink,
+            rect: ink,
+            style: scan::Style::Label,
+            dark: false,
+            text: "Это проверка длинной реплики в маленьком прямоугольнике.".into(),
+        });
+    });
+    unsafe {
+        SetWindowPos(
+            win.overlay,
+            null_mut(),
+            0,
+            0,
+            400,
+            225,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        let dc = GetDC(win.overlay);
+        SendMessageW(win.overlay, WM_PRINTCLIENT, dc as usize, 0);
+        ReleaseDC(win.overlay, dc);
+        view(|v| {
+            let c = v.canvas.as_ref().unwrap();
+            assert!(c.parts.get() > 1 && c.turn.borrow().is_some());
+            for part in 1..=c.parts.get() {
+                c.next_part();
+                assert_eq!(c.part.get(), part % c.parts.get());
+            }
+        });
+        SendMessageW(win.overlay, WM_SHOWWINDOW, 0, 0);
+        edit(|v| {
+            assert!(v.canvas.as_ref().unwrap().turn.borrow().is_none());
+            v.canvas = None;
+            v.captions.clear();
+        });
+        DestroyWindow(win.main);
+        DestroyWindow(win.overlay);
+        DestroyWindow(win.picker);
+    }
+}
+
+#[test]
 #[ignore = "Registers temporary shortcuts on a hidden RustTranslate window"]
 fn rebind_selected_area() {
     let app = App {
@@ -930,7 +989,22 @@ fn render_style(
             40,
         ));
         bytes.extend_from_slice(image);
-        std::fs::write(path, bytes).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        if mode == Mode::Clean
+            && let Some(source) = &canvas
+        {
+            println!("Clean parts {}", source.parts.get());
+            for page in 1..source.parts.get() {
+                source.part.set(page);
+                image.copy_from_slice(data);
+                let count =
+                    draw::paint_dialogue(dc, labels, w as _, h as _, face, mode, canvas.as_ref());
+                GdiFlush();
+                assert_eq!(count, shown);
+                bytes[54..].copy_from_slice(image);
+                std::fs::write(path.with_extension(format!("{}.bmp", page + 1)), &bytes).unwrap();
+            }
+        }
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);

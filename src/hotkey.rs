@@ -112,8 +112,25 @@ pub const SLOT_A: usize = 400;
 pub const SLOT_B: usize = 401;
 pub const CHAPTER_A: usize = 402;
 pub const CHAPTER_B: usize = 403;
+pub const NEXT_PART: usize = 404;
 
 impl Registration {
+    pub fn parts(window: HWND) -> Option<(Self, String)> {
+        for mods in [
+            MOD_CONTROL | MOD_ALT,
+            MOD_CONTROL | MOD_SHIFT,
+            MOD_ALT | MOD_SHIFT,
+        ] {
+            let shortcut = Shortcut {
+                mods,
+                key: VK_SPACE,
+            };
+            if let Ok(binding) = Self::register(window, shortcut, None, NEXT_PART) {
+                return Some((binding, shortcut.name()));
+            }
+        }
+        None
+    }
     pub fn bind(window: HWND, key: Shortcut, old: Option<&Self>) -> Result<Self, &'static str> {
         Self::register(window, key, old, SLOT_A)
     }

@@ -1026,6 +1026,23 @@ impl App {
                             self.action(NEW_CHAPTER);
                         }
                     }
+                    WM_HOTKEY if msg.wParam == hotkey::NEXT_PART => {
+                        if self
+                            .reading
+                            .as_ref()
+                            .is_some_and(|read| read.visible(self.win.overlay))
+                            && !view(|v| v.paused)
+                        {
+                            view(|v| {
+                                if let Some(c) = &v.canvas
+                                    && c.parts.get() > 1
+                                {
+                                    c.next_part();
+                                }
+                            });
+                            repaint(self.win.overlay);
+                        }
+                    }
                     ACTION | WM_HOTKEY => self.action(msg.wParam),
                     WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize => {
                         if view(|v| v.preferences && v.typography) {

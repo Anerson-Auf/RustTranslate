@@ -1,3 +1,4 @@
+pub(crate) mod clean;
 use crate::{
     locale::{Face, Mode},
     regions::{Area, Frame},
@@ -45,10 +46,20 @@ pub fn rounded(dc: HDC, r: RECT, c: u32, radius: i32) {
     }
 }
 fn font<T>(dc: HDC, face: Face, size: i32, bold: bool, f: impl FnOnce() -> T) -> T {
+    sized_font(dc, face, size, bold, 0, f)
+}
+fn sized_font<T>(
+    dc: HDC,
+    face: Face,
+    size: i32,
+    bold: bool,
+    average: i32,
+    f: impl FnOnce() -> T,
+) -> T {
     unsafe {
         let handle = CreateFontW(
             -size,
-            0,
+            average,
             0,
             0,
             if bold { 600 } else { 400 },
@@ -334,15 +345,31 @@ pub fn paint_dialogue(
     canvas: Option<&crate::art::Canvas>,
 ) -> usize {
     use crate::scan::Style;
+    if let Some(c) = canvas {
+        c.parts.set(1);
+    }
     let mut occupied = Vec::new();
     let mut shown = 0;
     for (i, cap) in items.iter().enumerate() {
         let mut reserved = occupied.clone();
         for other in &items[i + 1..] {
-            reserved.push(other.rect);
+            if mode != Mode::Clean {
+                reserved.push(other.rect);
+            }
             if other.style != Style::Title {
                 reserved.push(other.ink);
             }
+        }
+        if mode == Mode::Clean
+            && let Some(c) = canvas
+        {
+            if let Some(area) = clean::paint(dc, cap, face, c, &reserved) {
+                occupied.push(area);
+                shown += 1;
+            } else {
+                occupied.push(cap.ink);
+            }
+            continue;
         }
         let fit = canvas
             .filter(|_| mode != Mode::Overlay && cap.style == Style::Bubble)
@@ -363,32 +390,24 @@ pub fn paint_dialogue(
             Style::Label => (WHITE, BASE),
         };
         let native = !plan.centers.is_empty();
-        let cleaned = canvas
-            .filter(|_| mode == Mode::Clean)
-            .and_then(|c| c.erase(dc, cap));
-        let fg = if let Some(light) = cleaned {
-            if light { 0x101010 } else { 0xffffff }
-        } else {
-            match cap.style {
-                Style::Bubble => {
-                    fill(dc, rect(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2), bg);
-                    if plan.expanded {
-                        rounded(dc, rect(a.x - 1, a.y - 1, a.w + 2, a.h + 2), fg, 19);
-                    }
+        match cap.style {
+            Style::Bubble => {
+                fill(dc, rect(ink.x - 1, ink.y - 1, ink.w + 2, ink.h + 2), bg);
+                if plan.expanded {
+                    rounded(dc, rect(a.x - 1, a.y - 1, a.w + 2, a.h + 2), fg, 19);
                 }
-                Style::Band(c) => fill(dc, rect(ink.x, ink.y + 2, ink.w, ink.h - 4), c),
-                _ => {}
             }
-            if !native {
-                rounded(
-                    dc,
-                    rect(a.x, a.y, a.w, a.h),
-                    bg,
-                    if cap.style == Style::Bubble { 18 } else { 10 },
-                );
-            }
-            fg
-        };
+            Style::Band(c) => fill(dc, rect(ink.x, ink.y + 2, ink.w, ink.h - 4), c),
+            _ => {}
+        }
+        if !native {
+            rounded(
+                dc,
+                rect(a.x, a.y, a.w, a.h),
+                bg,
+                if cap.style == Style::Bubble { 18 } else { 10 },
+            );
+        }
         font(dc, face, plan.size, plan.bold, || unsafe {
             let mut y = a.y + (a.h - plan.step * plan.lines.len() as i32) / 2;
             for (i, line) in plan.lines.iter().enumerate() {
@@ -405,23 +424,8 @@ pub fn paint_dialogue(
                         DT_SINGLELINE | DT_CENTER | DT_NOPREFIX,
                     );
                 };
-                if native && cleaned.is_none() {
+                if native {
                     fill(dc, row, bg);
-                }
-                if cleaned.is_some() {
-                    SetTextColor(dc, if fg == 0xffffff { 0x101010 } else { 0xffffff });
-                    for (dx, dy) in [
-                        (-1, -1),
-                        (0, -1),
-                        (1, -1),
-                        (-1, 0),
-                        (1, 0),
-                        (-1, 1),
-                        (0, 1),
-                        (1, 1),
-                    ] {
-                        draw(rect(row.left + dx, row.top + dy, len + 1, plan.step));
-                    }
                 }
                 SetTextColor(dc, fg);
                 draw(row);

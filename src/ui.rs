@@ -621,7 +621,7 @@ fn selection_must_be_contained_and_unobstructed() {
     }
 }
 
-fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
+fn layer(hwnd: HWND, dc: HDC, w: i32, h: i32, selecting: bool) {
     fill(dc, rect(0, 0, w, h), if selecting { BASE } else { KEY });
     view(|v| {
         if selecting {
@@ -659,14 +659,65 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
                 v.settings.mode,
                 v.canvas.as_ref(),
             );
-            let width = px(415).min(w - 8);
-            let banner = Area {
+            let paging = v.canvas.as_ref().is_some_and(|c| c.parts.get() > 1);
+            if let Some(c) = &v.canvas {
+                c.part.set(c.part.get().min(c.parts.get() - 1));
+                if !paging {
+                    c.turn.borrow_mut().take();
+                }
+            }
+            let width = px(if paging && v.note.is_empty() {
+                272
+            } else {
+                415
+            })
+            .min(w - 8);
+            let top = Area {
                 x: 4,
                 y: 4,
                 w: width,
                 h: px(32),
             };
-            let note = if shown < v.captions.len()
+            let right = w - width - 4;
+            let bottom = h - top.h - 4;
+            let banner = [
+                top,
+                Area { x: right, ..top },
+                Area { y: bottom, ..top },
+                Area {
+                    x: right,
+                    y: bottom,
+                    ..top
+                },
+            ]
+            .into_iter()
+            .find(|a| {
+                !v.captions
+                    .iter()
+                    .any(|c| c.ink.overlaps(*a) || c.rect.overlaps(*a))
+            })
+            .unwrap_or(top);
+            let page_hint;
+            let note = if let Some(c) = &v.canvas
+                && c.parts.get() > 1
+                && v.note.is_empty()
+            {
+                let mut turn = c.turn.borrow_mut();
+                if turn.is_none() {
+                    *turn = crate::hotkey::Registration::parts(hwnd);
+                }
+                let key = turn
+                    .as_ref()
+                    .map_or(tr("Zoom in", "Увеличьте масштаб"), |(_, key)| key.as_str());
+                page_hint = format!(
+                    "{} {}/{}    {}",
+                    tr("Dialogue", "Реплика"),
+                    c.part.get() + 1,
+                    c.parts.get(),
+                    key
+                );
+                page_hint.as_str()
+            } else if shown < v.captions.len()
                 && v.note.is_empty()
                 && !v
                     .captions
@@ -678,10 +729,10 @@ fn layer(dc: HDC, w: i32, h: i32, selecting: bool) {
                 &v.note
             };
             if !note.is_empty() {
-                rounded(dc, rect(4, 4, width, px(32)), BASE, px(12));
+                rounded(dc, rect(banner.x, banner.y, width, px(32)), BASE, px(12));
                 label(
                     dc,
-                    rect(10, 4, width - 12, px(32)),
+                    rect(banner.x + 6, banner.y, width - 12, px(32)),
                     note,
                     px(14),
                     WHITE,
@@ -697,6 +748,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         let kind = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         match msg {
             WM_ERASEBKGND => return 1,
+            WM_SHOWWINDOW if kind == 3 && wp == 0 => {
+                view(|v| {
+                    if let Some(c) = &v.canvas {
+                        c.turn.borrow_mut().take();
+                    }
+                });
+            }
             WM_ACTIVATEAPP if kind == 1 && wp == 0 => {
                 PostMessageW(hwnd, DEACTIVATE, 0, 0);
             }
@@ -720,7 +778,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 if kind == 1 {
                     panel(dc)
                 } else {
-                    layer(dc, r.right, r.bottom, kind == 2)
+                    layer(hwnd, dc, r.right, r.bottom, kind == 2)
                 }
                 if msg == WM_PAINT {
                     EndPaint(hwnd, &ps);

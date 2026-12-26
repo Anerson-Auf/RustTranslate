@@ -3,10 +3,17 @@ use crate::{
     scan::Style,
     translate::Caption,
 };
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 use windows_sys::Win32::Graphics::Gdi::*;
 
 pub struct Canvas {
+    pub typeset: RefCell<crate::draw::clean::Cache>,
+    pub part: Cell<usize>,
+    pub parts: Cell<usize>,
+    pub turn: RefCell<Option<(crate::hotkey::Registration, String)>>,
     frame: Frame,
     patches: RefCell<HashMap<Area, Patch>>,
 }
@@ -18,8 +25,16 @@ struct Patch {
 }
 
 impl Canvas {
+    pub fn next_part(&self) {
+        self.part.set((self.part.get() + 1) % self.parts.get());
+    }
+
     pub fn new(frame: &Frame) -> Self {
         Self {
+            typeset: RefCell::default(),
+            part: Cell::new(0),
+            parts: Cell::new(1),
+            turn: RefCell::default(),
             frame: frame.clone(),
             patches: RefCell::default(),
         }
