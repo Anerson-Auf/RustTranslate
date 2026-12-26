@@ -1,6 +1,6 @@
 [package]
 name = "rusttranslate"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "In-place manga translation for Windows"
 publish = false
