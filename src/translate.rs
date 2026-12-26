@@ -1,5 +1,5 @@
 use crate::{
-    locale::{Target, tr},
+    locale::{Provider, Target, tr},
     ocr::Language,
     regions::{Area, Frame},
 };
@@ -26,7 +26,7 @@ pub struct Caption {
 
 pub type Epoch = Arc<AtomicU64>;
 pub struct Job {
-    pub local: bool,
+    pub provider: Provider,
     pub id: u64,
     pub frame: Frame,
     pub lang: Language,
@@ -46,11 +46,16 @@ pub struct Worker {
 }
 
 struct Page {
-    local: bool,
+    provider: Provider,
     id: u64,
     lang: Language,
     target: Target,
     captions: Vec<Caption>,
+}
+
+enum Work {
+    LoadGpu(u64),
+    Translate(Page),
 }
 
 impl Worker {
@@ -73,7 +78,7 @@ impl Worker {
     fn start(mut translator: Translator) -> Self {
         let (jobs, rx) = mpsc::sync_channel::<Option<Job>>(1);
         let (tx, events) = mpsc::channel();
-        let (pages, ready) = mpsc::channel::<Page>();
+        let (pages, ready) = mpsc::channel();
         let epoch = Epoch::default();
         let current = epoch.clone();
         let errors = tx.clone();
@@ -92,15 +97,20 @@ impl Worker {
                 if !active() {
                     continue;
                 }
-                match scanner.scan(&job, active) {
+                let warmup = || {
+                    if job.provider == Provider::Qwen {
+                        let _ = pages.send(Work::LoadGpu(job.id));
+                    }
+                };
+                match scanner.scan_with(&job, active, warmup) {
                     Ok(captions) if active() => {
-                        let _ = pages.send(Page {
-                            local: job.local,
+                        let _ = pages.send(Work::Translate(Page {
+                            provider: job.provider,
                             id: job.id,
                             lang: job.lang,
                             target: job.target,
                             captions,
-                        });
+                        }));
                     }
                     Err(e) if active() => {
                         let _ = errors.send((
@@ -116,17 +126,29 @@ impl Worker {
             }
         });
         let current = epoch.clone();
-        let network = std::thread::spawn(move || {
+        let translation = std::thread::spawn(move || {
             use windows_sys::Win32::System::Threading::*;
             unsafe {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
             loop {
                 let page = match ready.recv_timeout(Duration::from_secs(60)) {
-                    Ok(page) => page,
+                    Ok(Work::LoadGpu(id)) => {
+                        let active = || current.load(Ordering::Relaxed) == id;
+                        if active() && !matches!(translator.qwen, Some(Ok(_))) {
+                            translator.models = Default::default();
+                            let loaded = crate::qwen::Runner::start(&active);
+                            if active() {
+                                translator.qwen = Some(loaded);
+                            }
+                        }
+                        continue;
+                    }
+                    Ok(Work::Translate(page)) => page,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         translator.models = Default::default();
+                        translator.qwen = None;
                         continue;
                     }
                 };
@@ -144,7 +166,7 @@ impl Worker {
         });
         Self {
             jobs: Some(jobs),
-            threads: vec![scan, network],
+            threads: vec![scan, translation],
             events,
             epoch,
         }
@@ -176,7 +198,7 @@ impl Drop for Worker {
     }
 }
 
-type CacheKey = (bool, &'static str, Target, String);
+type CacheKey = (Provider, &'static str, Target, String);
 
 struct Translator {
     http: ureq::Agent,
@@ -184,6 +206,7 @@ struct Translator {
     cache: HashMap<CacheKey, String>,
     order: VecDeque<CacheKey>,
     models: crate::local::Pipeline,
+    qwen: Option<Result<crate::qwen::Runner>>,
 }
 
 #[derive(Debug)]
@@ -263,6 +286,7 @@ impl Translator {
             http: config.into(),
             endpoint: "https://api.mymemory.translated.net/get".into(),
             models: Default::default(),
+            qwen: None,
             cache: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -281,13 +305,16 @@ impl Translator {
     fn translate(
         &mut self,
         page: &Page,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> bool + Sync,
         mut emit: impl FnMut(Caption),
     ) -> Result<()> {
-        if !page.local {
+        if page.provider != Provider::Opus {
             self.models = Default::default();
         }
-        let key = |s: &str| (page.local, page.lang.code(), page.target, s.to_owned());
+        if page.provider != Provider::Qwen {
+            self.qwen = None;
+        }
+        let key = |s: &str| (page.provider, page.lang.code(), page.target, s.to_owned());
         let mut pending = Vec::<&str>::new();
         let deliver = |c: &Caption, text: &str| {
             let mut translated = c.clone();
@@ -306,11 +333,51 @@ impl Translator {
                 pending.push(&c.text)
             }
         }
-        if page.local {
+        if page.provider == Provider::Opus {
             pending.sort_by_key(|s| s.chars().count());
         }
-        let mut start = 0;
         let mut missed = false;
+        if page.provider == Provider::Qwen {
+            if pending.is_empty() || !active() {
+                return Ok(());
+            }
+            let runner = self
+                .qwen
+                .take()
+                .unwrap_or_else(|| crate::qwen::Runner::start(&active))
+                .context(tr(
+                    "Qwen3 failed. Check CUDA and the model files",
+                    "Сбой Qwen3. Проверьте CUDA и файлы модели",
+                ))?;
+            let result = runner.translate(
+                page.lang,
+                page.target,
+                &pending,
+                &active,
+                |original, result| {
+                    if !active() {
+                        return;
+                    }
+                    let Some(text) = result else {
+                        missed = true;
+                        return;
+                    };
+                    self.remember(key(original), text.clone());
+                    for c in page.captions.iter().filter(|c| c.text == original) {
+                        if active() {
+                            emit(deliver(c, &text));
+                        }
+                    }
+                },
+            );
+            if result.is_ok() {
+                self.qwen = Some(Ok(runner));
+            }
+            result?;
+            ensure!(!missed, InvalidLine);
+            return Ok(());
+        }
+        let mut start = 0;
         while start < pending.len() && active() {
             let mut query = String::new();
             let mut end = start;
@@ -323,7 +390,7 @@ impl Translator {
                 end += 1;
             }
             end = end.max(start + 1);
-            let batch = if !page.local && end - start > 1 {
+            let batch = if page.provider == Provider::MyMemory && end - start > 1 {
                 match self.request(page.lang, page.target, query.trim_end()) {
                     Ok(text) => unpack(&text, end - start),
                     Err(e) if e.is::<InvalidLine>() => None,
@@ -338,7 +405,7 @@ impl Translator {
                 }
                 let result = match &batch {
                     Some(lines) => Ok(lines[i].clone()),
-                    None if page.local => {
+                    None if page.provider == Provider::Opus => {
                         self.models
                             .translate(page.lang, page.target, original, &active)
                     }
@@ -500,7 +567,7 @@ mod tests {
 
     fn page(lines: &[&str]) -> Page {
         Page {
-            local: false,
+            provider: Provider::MyMemory,
             id: 1,
             lang: Language::Japanese,
             target: Target::Russian,
@@ -608,7 +675,7 @@ mod tests {
     #[test]
     fn cache_evicts_only_the_oldest_line_at_capacity() {
         let mut t = Translator::new();
-        let key = |n: usize| (false, "ja", Target::English, n.to_string());
+        let key = |n: usize| (Provider::MyMemory, "ja", Target::English, n.to_string());
         for n in 0..1025 {
             t.remember(key(n), n.to_string());
         }
@@ -626,7 +693,7 @@ mod tests {
             (429, String::new())
         });
         t.remember(
-            (false, "ja", Target::Russian, "一番".into()),
+            (Provider::MyMemory, "ja", Target::Russian, "一番".into()),
             "Первая".into(),
         );
         let p = page(&["二番", "はい！", "一番"]);
@@ -666,7 +733,7 @@ mod tests {
         let submit = |gray| {
             let id = worker.cancel();
             assert!(worker.submit(Job {
-                local: false,
+                provider: Provider::MyMemory,
                 id,
                 frame: Frame {
                     gray,
@@ -713,7 +780,7 @@ mod tests {
         let mut translator = Translator::new();
         translator.endpoint = String::new();
         let mut page = page(&[" ", "Wait for me!"]);
-        page.local = true;
+        page.provider = Provider::Opus;
         page.lang = Language::English;
         let mut output = Vec::new();
         let err = translator
@@ -726,11 +793,57 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Requires wave.bgra, Qwen3 and an NVIDIA GPU"]
+    fn measure_qwen() {
+        let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+        let data = std::fs::read(dir.join("wave.bgra")).unwrap();
+        let job = Job {
+            id: 1,
+            provider: Provider::Qwen,
+            frame: Frame::from_pixels(1109, 799, &data, true),
+            lang: Language::Vertical,
+            target: Target::Russian,
+        };
+        let mut t = Translator::new();
+        t.endpoint = String::new();
+        for pass in 1..=2 {
+            let start = std::time::Instant::now();
+            let captions = crate::scan::Scanner::default().scan(&job, || true).unwrap();
+            println!("Pass {pass}, OCR {:?}", start.elapsed());
+            let p = Page {
+                id: job.id,
+                provider: job.provider,
+                lang: job.lang,
+                target: job.target,
+                captions,
+            };
+            let mut shown = 0;
+            t.translate(
+                &p,
+                || true,
+                |c| {
+                    let source = p
+                        .captions
+                        .iter()
+                        .find(|line| line.ink.x == c.ink.x && line.ink.y == c.ink.y)
+                        .unwrap();
+                    println!("{:?} {} -> {}", start.elapsed(), source.text, c.text);
+                    shown += 1;
+                },
+            )
+            .unwrap();
+            assert_eq!(shown, p.captions.len());
+            t.cache.clear();
+            t.order.clear();
+        }
+    }
+
+    #[test]
     fn engines_do_not_share_translations() {
         let mut translator = Translator::new();
         let mut page = Page {
             id: 1,
-            local: true,
+            provider: Provider::Opus,
             lang: Language::English,
             target: Target::Russian,
             captions: vec![Caption {
@@ -741,20 +854,24 @@ mod tests {
                 style: crate::scan::Style::Bubble,
             }],
         };
-        for (engine, translation) in [(true, "Готов?"), (false, "Готовы?")] {
+        for (engine, translation) in [
+            (Provider::Opus, "Готов?"),
+            (Provider::MyMemory, "Готовы?"),
+            (Provider::Qwen, "Готова?"),
+        ] {
             translator.cache.insert(
                 (engine, "en", Target::Russian, "Ready?".into()),
                 translation.to_owned(),
             );
         }
         let mut output = Vec::new();
-        for local in [true, false] {
-            page.local = local;
+        for provider in [Provider::Opus, Provider::MyMemory, Provider::Qwen] {
+            page.provider = provider;
             translator
                 .translate(&page, || true, |c| output.push(c.text))
                 .unwrap();
         }
-        assert_eq!(output, ["Готов?", "Готовы?"]);
+        assert_eq!(output, ["Готов?", "Готовы?", "Готова?"]);
     }
     #[test]
     fn batches_preserve_order_and_count() {

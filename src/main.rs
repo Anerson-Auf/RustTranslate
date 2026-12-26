@@ -2,8 +2,9 @@
 mod draw;
 mod local;
 mod locale;
-use locale::{Target, tr};
+use locale::{Provider, Target, tr};
 mod ocr;
+mod qwen;
 mod regions;
 mod scan;
 mod scene;
@@ -154,20 +155,21 @@ impl App {
                 });
                 std::thread::spawn(move || {
                     let mut last = None;
-                    let result = local::install(LANGS[s.source], s.target, |n, total| {
-                        let percent = n * 100 / total.max(1);
-                        if last == Some(percent) {
-                            return true;
-                        }
-                        last = Some(percent);
-                        tx.send(last).is_ok()
-                    });
+                    let result =
+                        local::install(s.provider, LANGS[s.source], s.target, |n, total| {
+                            let percent = n * 100 / total.max(1);
+                            if last == Some(percent) {
+                                return true;
+                            }
+                            last = Some(percent);
+                            tx.send(last).is_ok()
+                        });
                     if result.is_ok() {
                         let _ = tx.send(None);
                     }
                 });
             }
-            1..=4 | 20..=26 => {
+            1..=4 | 20..=26 | QWEN => {
                 self.clear();
                 edit(|v| {
                     v.status.clear();
@@ -200,7 +202,9 @@ impl App {
                             }
                         }
                         24 => v.settings.target = Target::Russian,
-                        25 | 26 => v.settings.local = id == 25,
+                        25 => v.settings.provider = Provider::Opus,
+                        26 => v.settings.provider = Provider::MyMemory,
+                        QWEN => v.settings.provider = Provider::Qwen,
                         _ => unreachable!(),
                     }
                     if v.settings.save().is_err() {
@@ -218,7 +222,7 @@ impl App {
                     self.stop(tr("Selection cancelled", "Выбор отменён"));
                 }
                 let s = view(|v| v.settings);
-                if s.local && local::missing(LANGS[s.source], s.target) > 0 {
+                if local::missing(s.provider, LANGS[s.source], s.target) > 0 {
                     self.stop(tr(
                         "Download the language pack to start",
                         "Для начала скачайте языковой пакет",
@@ -502,7 +506,7 @@ impl App {
             }
             if submitting {
                 let job = Job {
-                    local: view(|v| v.settings.local),
+                    provider: view(|v| v.settings.provider),
                     id: self.epoch,
                     frame: current.frame?,
                     lang: view(|v| LANGS[v.settings.source]),

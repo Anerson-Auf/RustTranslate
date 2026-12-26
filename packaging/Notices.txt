@@ -31,3 +31,15 @@ Apache License 2.0 (Apache-2.0.txt)
 sentencepiece-rs
 https://github.com/Rayato159/sentencepiece-rs
 Apache License 2.0 (Apache-2.0.txt)
+
+Optional Qwen3-4B-Instruct-2507 by Qwen, GGUF quantization by Unsloth
+https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
+https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF
+Apache License 2.0 (Apache-2.0.txt)
+
+Optional llama.cpp CUDA runtime
+https://github.com/ggml-org/llama.cpp/releases/tag/b13722
+https://github.com/ggml-org/llama.cpp/blob/b13722/LICENSE
+The runtime archive includes LICENSE-LLVM-OpenMP.
+NVIDIA CUDA runtime 12.4 and cuBLAS
+https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html

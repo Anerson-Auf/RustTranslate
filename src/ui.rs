@@ -26,8 +26,9 @@ pub const STOP: usize = 12;
 pub const UPDATE: usize = 13;
 pub const SETTINGS: usize = 14;
 pub const DOWNLOAD: usize = 27;
+pub const QWEN: usize = 28;
 pub const ACTION: u32 = WM_APP + 1;
-use crate::locale::{Settings, Target, tr};
+use crate::locale::{Provider, Settings, Target, tr};
 
 pub struct View {
     pub settings: Settings,
@@ -65,8 +66,9 @@ impl View {
             20..=22 => id == self.settings.interface + 20,
             23 => self.settings.target == Target::English,
             24 => self.settings.target == Target::Russian,
-            25 => self.settings.local,
-            26 => !self.settings.local,
+            25 => self.settings.provider == Provider::Opus,
+            26 => self.settings.provider == Provider::MyMemory,
+            QWEN => self.settings.provider == Provider::Qwen,
             _ => false,
         }
     }
@@ -110,13 +112,34 @@ fn title(id: usize, v: &View) -> String {
         20 => tr("System", "Система"),
         21 | 23 => "English",
         22 | 24 => "Русский",
-        25 => tr("Local model", "Локальная модель"),
+        25 => "OPUS-MT",
+        QWEN => "Qwen3 4B",
         26 => "MyMemory",
         DOWNLOAD => {
             if let Some(percent) = v.downloading {
                 return format!("{} · {percent}%", tr("Downloading", "Загрузка"));
             }
-            let size = crate::local::missing(LANGS[v.settings.source], v.settings.target);
+            let size = crate::local::missing(
+                v.settings.provider,
+                LANGS[v.settings.source],
+                v.settings.target,
+            );
+            if v.settings.provider == Provider::Qwen {
+                return if size > 0 {
+                    format!(
+                        "{} · {} {}",
+                        tr("Download Qwen3", "Скачать Qwen3"),
+                        size.div_ceil(1_000_000),
+                        tr("MB", "МБ")
+                    )
+                } else {
+                    tr(
+                        "Qwen3 installed · Verify files",
+                        "Qwen3 установлена · Проверить файлы",
+                    )
+                    .into()
+                };
+            }
             if size > 0 {
                 return format!(
                     "{} · {} {}",
@@ -188,16 +211,21 @@ fn panel(dc: HDC) {
             label(
                 dc,
                 box_at(23, 257, 416, 24),
-                if v.settings.local {
+                if v.settings.provider == Provider::Qwen {
+                    tr(
+                        "Offline · Direct translation · CUDA GPU, 4 GB+",
+                        "Без сети · Прямой перевод · CUDA, от 4 ГБ видеопамяти",
+                    )
+                } else if v.settings.provider == Provider::Opus {
                     if v.settings.target == Target::Russian && v.settings.source != 0 {
                         tr(
-                            "Offline · Russian via English · No daily limit",
-                            "Без сети · Через английский · Без суточного лимита",
+                            "Offline · CPU · Russian via English",
+                            "Без сети · CPU · Перевод через английский",
                         )
                     } else {
                         tr(
-                            "Offline · No daily limit",
-                            "Без сети · Без суточного лимита",
+                            "Offline · CPU · No daily limit",
+                            "Без сети · CPU · Без суточного лимита",
                         )
                     }
                 } else {
@@ -246,7 +274,12 @@ fn panel(dc: HDC) {
             label(
                 dc,
                 box_at(22, 312, 418, 20),
-                if v.settings.local {
+                if v.settings.provider == Provider::Qwen {
+                    tr(
+                        "Qwen3 4B · Direct translation on your GPU.",
+                        "Qwen3 4B · Прямой перевод на видеокарте.",
+                    )
+                } else if v.settings.provider == Provider::Opus {
                     tr(
                         "OPUS-MT · Recognition and translation run locally.",
                         "OPUS-MT · Распознавание и перевод на компьютере.",
@@ -265,7 +298,7 @@ fn panel(dc: HDC) {
             label(
                 dc,
                 box_at(22, 333, 418, 20),
-                if v.settings.local {
+                if v.settings.provider != Provider::MyMemory {
                     tr(
                         "No daily limit. Manage language packs in Settings.",
                         "Без суточного лимита. Языковые пакеты в настройках.",
@@ -683,8 +716,9 @@ impl Windows {
                 (22, 306, 74, 134, 36),
                 (23, 22, 144, 205, 36),
                 (24, 235, 144, 205, 36),
-                (25, 22, 214, 205, 36),
-                (26, 235, 214, 205, 36),
+                (25, 22, 214, 134, 36),
+                (QWEN, 164, 214, 134, 36),
+                (26, 306, 214, 134, 36),
                 (DOWNLOAD, 22, 286, 418, 34),
             ] {
                 let name = view(|v| title(id, v));
@@ -716,12 +750,16 @@ impl Windows {
     pub fn refresh(&self) {
         unsafe {
             for id in [
-                1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE, SETTINGS, 20, 21, 22, 23, 24, 25, 26,
-                DOWNLOAD,
+                1, 2, 3, 4, SELECT, PAUSE, STOP, UPDATE, SETTINGS, 20, 21, 22, 23, 24, 25, QWEN,
+                26, DOWNLOAD,
             ] {
                 let button = GetDlgItem(self.main, id as i32);
                 let show = view(|v| match id {
-                    DOWNLOAD => v.preferences && (v.settings.local || v.downloading.is_some()),
+                    DOWNLOAD => {
+                        v.preferences
+                            && (v.settings.provider != Provider::MyMemory
+                                || v.downloading.is_some())
+                    }
                     UPDATE | SETTINGS => true,
                     _ => (id >= 20) == v.preferences,
                 });

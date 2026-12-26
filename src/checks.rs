@@ -49,7 +49,7 @@ fn reversed_drag_on_negative_monitor() {
 fn scene_detects_text_and_reuses_the_page_across_targets() {
     let gray = std::fs::read("tests/fixtures/en.gray").unwrap();
     let mut job = Job {
-        local: false,
+        provider: Provider::MyMemory,
         id: 1,
         frame: Frame {
             gray,
@@ -103,7 +103,7 @@ fn vertical_japanese_from_the_fixture_glyphs() {
         }
     }
     let job = Job {
-        local: false,
+        provider: Provider::MyMemory,
         id: 1,
         frame: Frame {
             gray,
@@ -154,7 +154,7 @@ fn reselect_after_minimize() {
         download: None,
         update: update::Updater::default(),
     };
-    edit(|v| v.settings.local = false);
+    edit(|v| v.settings.provider = Provider::MyMemory);
     unsafe {
         let host = CreateWindowExW(
             WS_EX_TOPMOST,
@@ -405,7 +405,7 @@ fn chapter() {
         };
         let id = worker.cancel();
         assert!(worker.submit(Job {
-            local: false,
+            provider: Provider::MyMemory,
             id,
             frame,
             lang: Language::Vertical,
@@ -454,7 +454,7 @@ fn wave_dialogue() {
     let data = std::fs::read(dir.join("wave.bgra")).unwrap();
     let frame = Frame::from_pixels(1109, 799, &data, true);
     let job = Job {
-        local: false,
+        provider: Provider::MyMemory,
         id: 1,
         frame,
         lang: Language::Vertical,
@@ -477,6 +477,14 @@ fn wave_dialogue() {
 #[test]
 #[ignore = "Requires local wave.bgra and OPUS models"]
 fn offline_page() {
+    check_local_page(Provider::Opus);
+}
+#[test]
+#[ignore = "Requires wave.bgra, Qwen3 and an NVIDIA GPU"]
+fn direct_page() {
+    check_local_page(Provider::Qwen);
+}
+fn check_local_page(provider: Provider) {
     let dir = std::path::PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
     let data = std::fs::read(dir.join("wave.bgra")).unwrap();
     let worker = Worker::spawn();
@@ -484,7 +492,7 @@ fn offline_page() {
         let id = worker.cancel();
         let now = Instant::now();
         assert!(worker.submit(Job {
-            local: true,
+            provider,
             id,
             frame: Frame::from_pixels(1109, 799, &data, true),
             lang: Language::Vertical,
@@ -492,7 +500,7 @@ fn offline_page() {
         }));
         let mut labels = Vec::new();
         loop {
-            let (generation, event) = worker.events.recv_timeout(Duration::from_secs(40)).unwrap();
+            let (generation, event) = worker.events.recv_timeout(Duration::from_secs(95)).unwrap();
             assert_eq!(id, generation);
             match event {
                 Progress::Caption(c) => {
@@ -525,7 +533,7 @@ fn short_dialogue() {
     let data = std::fs::read(dir.join("short.bgra")).unwrap();
     let frame = Frame::from_pixels(1166, 795, &data, true);
     let job = Job {
-        local: false,
+        provider: Provider::MyMemory,
         id: 1,
         frame,
         lang: Language::Vertical,
@@ -566,7 +574,7 @@ fn captures() {
     for (n, w, h) in [(1, 1191, 802), (2, 1289, 791)] {
         let data = std::fs::read(dir.join(format!("{n}.bgra"))).unwrap();
         let job = Job {
-            local: false,
+            provider: Provider::MyMemory,
             id: n,
             frame: Frame::from_pixels(w, h, &data, true),
             lang: Language::Vertical,
@@ -611,7 +619,7 @@ fn render_captures() {
         let id = worker.cancel();
         let start = Instant::now();
         assert!(worker.submit(Job {
-            local: false,
+            provider: Provider::MyMemory,
             id,
             frame: Frame::from_pixels(w, h, &data, true),
             lang: Language::Vertical,

@@ -37,7 +37,17 @@ impl Scanner {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn scan(&mut self, job: &Job, active: impl Fn() -> bool) -> Result<Vec<Caption>> {
+        self.scan_with(job, active, || {})
+    }
+
+    pub fn scan_with(
+        &mut self,
+        job: &Job,
+        active: impl Fn() -> bool,
+        on_miss: impl FnOnce(),
+    ) -> Result<Vec<Caption>> {
         let f = &job.frame;
         ensure!(
             f.w != 0
@@ -53,6 +63,7 @@ impl Scanner {
         if let Some((_, cached)) = self.recent.iter().find(|(k, _)| *k == key) {
             return Ok(cached.clone());
         }
+        on_miss();
         let mut out = Vec::new();
         let japanese = lang.code() == "ja";
         self.prepare()?;
@@ -289,7 +300,7 @@ fn punctuated_short_reply_can_reach_the_local_dictionary() {
 fn remembers_six_complete_scans_by_frame_and_source() {
     let mut scanner = Scanner::default();
     let mut job = Job {
-        local: false,
+        provider: crate::locale::Provider::MyMemory,
         id: 1,
         frame: Frame {
             w: 350,

@@ -26,9 +26,26 @@ impl Target {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Provider {
+    MyMemory,
+    Opus,
+    Qwen,
+}
+
+impl Provider {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Opus => "local",
+            Self::Qwen => "qwen3-4b",
+            Self::MyMemory => "mymemory",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Settings {
-    pub local: bool,
+    pub provider: Provider,
     pub interface: usize,
     pub target: Target,
     pub source: usize,
@@ -57,10 +74,16 @@ impl Settings {
             .filter(|n| *n < 4 && (*n != 0 || target != Target::English))
             .unwrap_or(1) as usize;
         Self {
-            local: match value["engine"].as_str() {
-                Some("mymemory") => false,
-                Some("local") => true,
-                _ => crate::local::missing(crate::ui::LANGS[source], target) == 0,
+            provider: match value["engine"].as_str() {
+                Some("mymemory") => Provider::MyMemory,
+                Some("local") => Provider::Opus,
+                Some("qwen3-4b") => Provider::Qwen,
+                _ if crate::local::missing(Provider::Opus, crate::ui::LANGS[source], target)
+                    == 0 =>
+                {
+                    Provider::Opus
+                }
+                _ => Provider::MyMemory,
             },
             interface,
             target,
@@ -104,7 +127,7 @@ impl Settings {
         serde_json::to_writer_pretty(
             tmp.as_file(),
             &json!({"interface":(["system","en","ru"][self.interface]),"target":self.target.code(),"source":self.source,
-                "engine": if self.local {"local"} else {"mymemory"}}),
+                "engine": self.provider.code()}),
         )?;
         tmp.persist(file)?;
         Ok(())
@@ -117,8 +140,16 @@ fn respects_explicit_language_and_rejects_bad_source() {
     assert_eq!(Settings::parse(Value::Null, false).target, Target::English);
     let s = Settings::parse(json!({"interface":"en","target":"ru","source":999}), true);
     assert_eq!((s.interface, s.target, s.source), (1, Target::Russian, 1));
-    assert!(Settings::parse(json!({"engine":"local"}), true).local);
-    assert!(!Settings::parse(json!({"engine":"mymemory"}), false).local);
+    for (name, provider) in [
+        ("local", Provider::Opus),
+        ("mymemory", Provider::MyMemory),
+        ("qwen3-4b", Provider::Qwen),
+    ] {
+        assert_eq!(
+            Settings::parse(json!({"engine":name}), true).provider,
+            provider
+        );
+    }
     let s = Settings::parse(json!({"source":0,"target":"en"}), true);
     assert_eq!((s.target, s.source), (Target::English, 1));
 }
@@ -128,8 +159,13 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("settings.json");
     for (interface, source, target) in [(1, 0, Target::Russian), (2, 3, Target::English)] {
+        let provider = if interface == 1 {
+            Provider::Qwen
+        } else {
+            Provider::Opus
+        };
         Settings {
-            local: interface == 1,
+            provider,
             interface,
             source,
             target,
@@ -138,7 +174,7 @@ fn language_preferences_round_trip_in_an_isolated_directory() {
         .unwrap();
         let value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let saved = Settings::parse(value, false);
-        assert_eq!(saved.local, interface == 1);
+        assert_eq!(saved.provider, provider);
         assert_eq!(
             (saved.interface, saved.source, saved.target),
             (interface, source, target)

@@ -1,5 +1,5 @@
 use crate::{
-    locale::{Target, tr},
+    locale::{Provider, Target, tr},
     ocr::Language,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -22,13 +22,13 @@ struct FileSpec {
 struct Pack {
     pair: &'static str,
     revision: &'static str,
-    files: [FileSpec; 4],
+    files: &'static [FileSpec],
 }
 static PACKS: [Pack; 3] = [
     Pack {
         pair: "ja-en",
         revision: "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
-        files: [
+        files: &[
             FileSpec {
                 name: "source.spm",
                 len: 781853,
@@ -54,7 +54,7 @@ static PACKS: [Pack; 3] = [
     Pack {
         pair: "ko-en",
         revision: "d9fa1ac6008242100fecb4fff9b0a5917a1be81f",
-        files: [
+        files: &[
             FileSpec {
                 name: "source.spm",
                 len: 841805,
@@ -80,7 +80,7 @@ static PACKS: [Pack; 3] = [
     Pack {
         pair: "en-ru",
         revision: "e050376e960175e8ddc5cff85025dc8436cddd68",
-        files: [
+        files: &[
             FileSpec {
                 name: "source.spm",
                 len: 802781,
@@ -105,6 +105,167 @@ static PACKS: [Pack; 3] = [
     },
 ];
 
+static QWEN: Pack = Pack {
+    pair: "qwen3-4b-2507",
+    revision: "a06e946bb6b655725eafa393f4a9745d460374c9",
+    files: &[
+        FileSpec {
+            name: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            len: 2497281120,
+            sha: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+        },
+        FileSpec {
+            name: "llama-b13722-bin-win-cuda-12.4-x64.zip",
+            len: 392403320,
+            sha: "7be1961076552565d9f67abab327252c0fec4e9a9bb1755afbe0fbe3a29aedf0",
+        },
+        FileSpec {
+            name: "cudart-llama-bin-win-cuda-12.4-x64.zip",
+            len: 391443627,
+            sha: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+        },
+    ],
+};
+
+static SERVER: &[FileSpec] = &[
+    FileSpec {
+        name: "cuda-b13722/ggml-cuda.dll",
+        len: 798257152,
+        sha: "6743383c950b615cfeeb7704b38e236c7e2df0a5ac0c8065b2e448dc0daec38e",
+    },
+    FileSpec {
+        name: "cuda-b13722/llama-server.exe",
+        len: 10240,
+        sha: "edc08568571fda962377fff7cfdd4f82edb90c84708578cd4ed56fbcf03b1bbd",
+    },
+    FileSpec {
+        name: "cuda-b13722/llama-server-impl.dll",
+        len: 10701312,
+        sha: "c2640ece8b3614a9ad45e3899320246e8438aaec6758e9e0157e7e6a58a28781",
+    },
+    FileSpec {
+        name: "cuda-b13722/ggml-cpu-haswell.dll",
+        len: 1555968,
+        sha: "2d4f94c143b48f23b0df6e2bc7015e2fef65835d5301c03003adb99ee46b29e5",
+    },
+    FileSpec {
+        name: "cuda-b13722/LICENSE-LLVM-OpenMP",
+        len: 19741,
+        sha: "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4",
+    },
+    FileSpec {
+        name: "cuda-b13722/ggml-cpu-x64.dll",
+        len: 1003520,
+        sha: "7aa470f344720456dbee2832c53792498b43b5042e6c56210d7d99af7337297c",
+    },
+    FileSpec {
+        name: "cuda-b13722/ggml.dll",
+        len: 78848,
+        sha: "957cbe58b4b0f074b71d00ab4456e3ee8f293e1a7413057d83abef599d0d8bac",
+    },
+    FileSpec {
+        name: "cuda-b13722/llama-common.dll",
+        len: 8960000,
+        sha: "ed6e83f300806bbe98feba5e95f7d9caf68d728bc06a714e6cfd9d26152b765c",
+    },
+    FileSpec {
+        name: "cuda-b13722/libomp.dll",
+        len: 856064,
+        sha: "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40",
+    },
+    FileSpec {
+        name: "cuda-b13722/ggml-base.dll",
+        len: 892416,
+        sha: "a729b603f2ad51460a388a060dda44d6d57ca0bca62d4356a7956d3114a026df",
+    },
+    FileSpec {
+        name: "cuda-b13722/mtmd.dll",
+        len: 3519488,
+        sha: "6a488e7b3c64fcd6ca9ee9563869789c95ffb6bb8cff4b3a255ea495b6af1f38",
+    },
+    FileSpec {
+        name: "cuda-b13722/llama.dll",
+        len: 4723200,
+        sha: "6f4963f38c3dc078d6d95ca61cbbc5663f9154d262241dab2d6876a21b7e5328",
+    },
+];
+static CUDA: &[FileSpec] = &[
+    FileSpec {
+        name: "cuda-b13722/cublas64_12.dll",
+        len: 100033536,
+        sha: "e40202fe4223c1cd2d2dce7beec59e1ed61c7801bd827309183be9b50e358f4c",
+    },
+    FileSpec {
+        name: "cuda-b13722/cublasLt64_12.dll",
+        len: 473551360,
+        sha: "2a896460bef60ed57ef32b0875812f355a6984e671d638bb632f5e8c1d7a831f",
+    },
+    FileSpec {
+        name: "cuda-b13722/cudart64_12.dll",
+        len: 553984,
+        sha: "d28e42265da7462162a54da6b7a99ea4fa2caf8139d862bb500db875d0b32dfc",
+    },
+];
+
+impl FileSpec {
+    fn payload(&self) -> &[FileSpec] {
+        if self.name.starts_with("llama-b") {
+            SERVER
+        } else if self.name.starts_with("cudart-") {
+            CUDA
+        } else {
+            std::slice::from_ref(self)
+        }
+    }
+}
+
+fn unpack(root: &std::path::Path, file: &FileSpec, archive: &fs::File) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(archive)?;
+    for spec in file.payload() {
+        let (folder, name) = spec.name.split_once('/').context("Runtime file")?;
+        ensure!(folder == "cuda-b13722", "Invalid folder");
+        let path = root.join(spec.name);
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let mut entry = zip.by_name(name)?;
+        ensure!(entry.size() == spec.len, "Invalid runtime entry");
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let mut digest = Digest::new(&SHA256);
+        let mut buf = [0; 65536];
+        loop {
+            let n = entry.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            tmp.write_all(&buf[..n])?;
+            digest.update(&buf[..n]);
+        }
+        check_hash(digest, spec)?;
+        tmp.persist(&path)?;
+    }
+    Ok(())
+}
+
+pub fn qwen_files() -> Result<(PathBuf, PathBuf)> {
+    ensure!(
+        QWEN.files.iter().all(|file| QWEN.present(file)),
+        "Incomplete Qwen3 package"
+    );
+    let model = QWEN.path(&QWEN.files[0])?;
+    let dir = model.parent().unwrap().join("cuda-b13722");
+    Ok((model, dir))
+}
+
+fn packs(
+    provider: Provider,
+    lang: Language,
+    target: Target,
+) -> impl Iterator<Item = &'static Pack> {
+    route(lang, target)
+        .filter(move |_| provider == Provider::Opus)
+        .chain((provider == Provider::Qwen).then_some(&QWEN))
+}
+
 fn route(lang: Language, target: Target) -> impl Iterator<Item = &'static Pack> {
     PACKS.iter().filter(move |pack| match pack.pair {
         "ja-en" => lang.code() == "ja",
@@ -124,10 +285,12 @@ impl Pack {
             .join(file.name))
     }
     fn present(&self, file: &FileSpec) -> bool {
-        self.path(file)
-            .ok()
-            .and_then(|p| fs::metadata(p).ok())
-            .is_some_and(|m| m.len() == file.len)
+        file.payload().iter().all(|spec| {
+            self.path(spec)
+                .ok()
+                .and_then(|p| fs::metadata(p).ok())
+                .is_some_and(|m| m.len() == spec.len)
+        })
     }
     fn verify(&self, file: &FileSpec) -> Result<()> {
         let mut reader = fs::File::open(self.path(file)?)?;
@@ -155,8 +318,8 @@ fn check_hash(digest: Digest, file: &FileSpec) -> Result<()> {
     Ok(())
 }
 
-pub fn missing(lang: Language, target: Target) -> u64 {
-    route(lang, target)
+pub fn missing(provider: Provider, lang: Language, target: Target) -> u64 {
+    packs(provider, lang, target)
         .map(|p| {
             p.files
                 .iter()
@@ -168,19 +331,24 @@ pub fn missing(lang: Language, target: Target) -> u64 {
 }
 
 pub fn install(
+    provider: Provider,
     lang: Language,
     target: Target,
     mut progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
+        .timeout_global(Some(Duration::from_secs(if provider == Provider::Qwen {
+            1800
+        } else {
+            120
+        })))
         .build()
         .into();
     let mut total = 0;
     let mut files = Vec::new();
-    for pack in route(lang, target) {
-        for file in &pack.files {
-            if pack.verify(file).is_err() {
+    for pack in packs(provider, lang, target) {
+        for file in pack.files {
+            if file.payload().iter().any(|spec| pack.verify(spec).is_err()) {
                 total += file.len;
                 files.push((pack, file));
             }
@@ -196,10 +364,20 @@ pub fn install(
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        let url = format!(
-            "https://huggingface.co/Xenova/opus-mt-{}/resolve/{}/{}",
-            pack.pair, pack.revision, file.name
-        );
+        let url = match provider {
+            Provider::Qwen if file.name.ends_with(".zip") => format!(
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13722/{}",
+                file.name
+            ),
+            Provider::Qwen => format!(
+                "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/{}/{}",
+                pack.revision, file.name
+            ),
+            _ => format!(
+                "https://huggingface.co/Xenova/opus-mt-{}/resolve/{}/{}",
+                pack.pair, pack.revision, file.name
+            ),
+        };
         let mut response = agent.get(&url).call().with_context(|| file.name)?;
         let mut reader = response.body_mut().as_reader().take(file.len + 1);
         let mut digest = Digest::new(&SHA256);
@@ -218,7 +396,11 @@ pub fn install(
         }
         ensure!(length == file.len, "Incomplete download");
         check_hash(digest, file)?;
-        tmp.persist(&path)?;
+        if file.name.ends_with(".zip") {
+            unpack(dir, file, tmp.as_file())?;
+        } else {
+            tmp.persist(&path)?;
+        }
         done += length;
     }
     Ok(())
@@ -233,7 +415,7 @@ struct Model {
 }
 impl Model {
     fn open(pack: &Pack) -> Result<Self> {
-        for f in &pack.files {
+        for f in pack.files {
             pack.verify(f)?;
         }
         let path = |i: usize| pack.path(&pack.files[i]);
@@ -362,6 +544,42 @@ impl Pipeline {
 mod tests {
     use super::*;
     #[test]
+    fn qwen_uses_the_same_files_for_every_language() {
+        for lang in crate::ui::LANGS {
+            for target in [Target::Russian, Target::English] {
+                assert_eq!(packs(Provider::MyMemory, lang, target).count(), 0);
+                let mut files = packs(Provider::Qwen, lang, target);
+                assert_eq!(files.next().unwrap().pair, QWEN.pair);
+                assert!(files.next().is_none());
+            }
+        }
+        assert_eq!(
+            QWEN.files.iter().map(|f| f.payload().len()).sum::<usize>(),
+            16
+        );
+    }
+    #[test]
+    #[ignore = "Requires the pinned CUDA archives and the installed Qwen3 package"]
+    fn verify_cuda_files() {
+        let root = PathBuf::from(std::env::var_os("MANGA_PAGES").unwrap());
+        let tmp = tempfile::tempdir_in(&root).unwrap();
+        QWEN.verify(&QWEN.files[0]).unwrap();
+        for (file, name) in QWEN.files[1..].iter().zip(["cuda.zip", "cudart.zip"]) {
+            let archive = fs::File::open(root.join(name)).unwrap();
+            unpack(tmp.path(), file, &archive).unwrap();
+            for spec in file.payload() {
+                assert_eq!(
+                    fs::metadata(tmp.path().join(spec.name)).unwrap().len(),
+                    spec.len
+                );
+            }
+        }
+        assert_eq!(
+            missing(Provider::Qwen, Language::Vertical, Target::Russian),
+            0
+        );
+    }
+    #[test]
     fn select_only_required_packs() {
         let pairs = |lang, target| route(lang, target).map(|p| p.pair).collect::<Vec<_>>();
         assert_eq!(
@@ -377,9 +595,9 @@ mod tests {
     #[ignore = "Installs the three language packs"]
     fn install_models() {
         for lang in [Language::Vertical, Language::Korean] {
-            println!("Missing {}", missing(lang, Target::Russian));
-            install(lang, Target::Russian, |_, _| true).unwrap();
-            assert_eq!(missing(lang, Target::Russian), 0);
+            println!("Missing {}", missing(Provider::Opus, lang, Target::Russian));
+            install(Provider::Opus, lang, Target::Russian, |_, _| true).unwrap();
+            assert_eq!(missing(Provider::Opus, lang, Target::Russian), 0);
         }
     }
     #[test]
