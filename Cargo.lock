@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "rusttranslate"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "libloading",
