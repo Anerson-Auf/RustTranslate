@@ -1,0 +1,12 @@
+name = "RustTranslate"
+repository = "https://github.com/Anerson-Auf/RustTranslate"
+description = "Read manga in your own Windows reader with English or Russian text over the selected area. OCR runs locally. Use online translation or download optional offline models."
+category = "productivity"
+gui = true
+icon = "https://raw.githubusercontent.com/Anerson-Auf/RustTranslate/HEAD/assets/icon.png"
+keywords = ["Japanese", "Korean", "Tesseract", "PaddleOCR", "overlay", "comics", "ONNX"]
+
+[install.windows]
+type = "exe"
+asset_pattern = "RustTranslate-*-windows-x64-setup.exe"
+arches = ["x86_64"]

@@ -17,7 +17,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check that the tag is on main
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE) { throw 'Tag is not on main' }
       - name: Fetch OCR runtime
         shell: pwsh
         run: ./packaging/runtime.ps1
@@ -38,3 +44,23 @@ jobs:
           path: dist/
           compression-level: 0
           retention-days: 7
+
+  attest:
+    needs: package
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-candidate
+          path: candidate
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            candidate/RustTranslate-*-windows-x64-setup.exe

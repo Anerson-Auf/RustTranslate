@@ -46,18 +46,31 @@ cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::
 ## Выпуск Windows x64
 
 1. Обновите версию в `Cargo.toml` и `Cargo.lock`. Проверьте тесты и Clippy. Отправьте проверенный commit в `main`, сверьтесь с `git ls-remote --tags origin` и отправьте новый тег `vX.Y.Z`.
-2. В GitHub Actions откройте **Windows release** для тега. Перед подписью сверьте SHA запуска, тег и `commit.txt` из артефакта `windows-candidate`. Для локальной упаковки той же ревизии запустите команды ниже. Понадобится Inno Setup 6 с русской локализацией.
-3. Подпишите установщик на машине выпуска. Создайте GitHub Release для существующего тега и приложите оба файла, `.exe` и `.exe.sig`.
+2. Дождитесь успешного завершения Windows release для тега. Скачайте артефакт `windows-candidate` в новую папку вне репозитория и укажите её в `$candidate`. Сверьте SHA запуска с тегом и локальной ревизией. Для выпуска из публичного репозитория выполните команды ниже в PowerShell 7.4 на машине подписи.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+$head = git rev-parse HEAD
+if ((git status --porcelain) -or (git rev-parse "v$version^{commit}") -cne $head) { throw 'Check tag and working tree' }
+if ((Get-Content -Raw -LiteralPath "$candidate/commit.txt").Trim() -cne $head) { throw 'Wrong candidate' }
+$file = (Get-Item -LiteralPath "$candidate/RustTranslate-$version-windows-x64-setup.exe").FullName
+gh attestation verify $file -R Anerson-Auf/RustTranslate --source-ref "refs/tags/v$version" --source-digest $head --signer-workflow Anerson-Auf/RustTranslate/.github/workflows/windows-release.yml --deny-self-hosted-runners
+./packaging/sign.ps1 -Installer $file -Version $version
+gh release create "v$version" $file "$file.sig" --repo Anerson-Auf/RustTranslate --verify-tag --generate-notes
+```
+
+### Проверка локальной упаковки
+
+Для локальной проверки установите Inno Setup 6 с русской локализацией. Подтверждение сборки GitHub относится только к исходному файлу из `windows-candidate`.
 
 ```powershell
 ./packaging/runtime.ps1
 cargo build --locked --release -p rusttranslate --bin rusttranslate --target x86_64-pc-windows-msvc -j 2
 $target = $env:CARGO_TARGET_DIR ?? 'target'
 ./packaging/package.ps1 -Binary "$target/x86_64-pc-windows-msvc/release/rusttranslate.exe"
-$version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-$file = "$PWD/dist/RustTranslate-$version-windows-x64-setup.exe"
-./packaging/sign.ps1 -Installer $file -Version $version
-gh release create "v$version" $file "$file.sig" --verify-tag --generate-notes
+Get-ChildItem dist/*-windows-x64-setup.exe
 ```
 
 Ключ выпуска защищён Windows DPAPI и хранится в `%LOCALAPPDATA%\RustTranslate\Signing\release.dpapi`. Для подписи требуется исходный профиль Windows. В репозитории лежат открытый ключ и подпись тестовых данных. Потеря ключа потребует ручной установки версии с новым открытым ключом.

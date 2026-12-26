@@ -71,7 +71,7 @@ Handwriting, tiny characters, furigana and decorative titles can be missed or mi
 <details>
 <summary><strong>Updates</strong></summary>
 
-The installed app checks GitHub Releases on startup. Access to this private repository requires [GitHub CLI](https://cli.github.com/) in its default location and an authorized account signed in with `gh auth login`. Reading works without GitHub CLI.
+The installed app checks GitHub Releases on startup using [GitHub CLI](https://cli.github.com/) in its default location. Sign in with `gh auth login` for in-app updates. You can also download the latest installer from Releases. Reading works without GitHub CLI.
 
 Choose **Install** next to the new version. RustTranslate verifies the installer signature and version before launching setup. You can also download the [latest installer](https://github.com/Anerson-Auf/RustTranslate/releases/latest) manually.
 
