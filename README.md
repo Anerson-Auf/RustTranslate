@@ -36,20 +36,25 @@
 
 ## Translation engines
 
-Choose the source language on the main screen. Open **Settings → Translation engine** and choose a mode. The app remembers your choice. If you have never chosen an engine, RustTranslate uses the local model when all required files are present and MyMemory otherwise.
+Choose the source language on the main screen. Open **Settings → Translation engine** and choose a mode. The app remembers your choice. A first launch uses OPUS-MT if the required packs are installed, or MyMemory otherwise. Select Qwen3 explicitly to use your GPU.
 
 | Mode | How it works |
 | --- | --- |
-| **Local model** | Select **Download OPUS-MT** once. Text stays on your computer. There is no daily limit and no automatic fallback to the online service. |
+| **OPUS-MT** | Lightweight CPU translation. Download only the language packs you need. |
+| **Qwen3 4B** | Direct translation on an NVIDIA GPU. Allow at least 4 GB of free video memory. Select **Download Qwen3** once (3.28 GB). |
 | **MyMemory** | Sends recognized text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php). The anonymous [usage limit](https://mymemory.translated.net/doc/usagelimits.php) is 5,000 characters a day. Common short Japanese replies can be translated locally. |
 
-The CPU models translate [Japanese](https://huggingface.co/Xenova/opus-mt-ja-en) and [Korean](https://huggingface.co/Xenova/opus-mt-ko-en) into English. Russian output uses the [English → Russian](https://huggingface.co/Xenova/opus-mt-en-ru) model. This extra step can lose context, especially in names or longer dialogue. Captions appear as they are translated. A full page can take tens of seconds on CPU. You can scroll while it translates.
+Both local modes work offline after download, with no daily quota. They never send dialogue to MyMemory. You can switch engines without changing your source or target language.
+
+[Qwen3 4B Instruct](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) translates up to four bubbles at a time with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13722). The app verifies the downloads and includes the CUDA 12.4 runtime. The model loads on first use. Later pages reuse the model. The helper listens only on 127.0.0.1 with a temporary access key. If CUDA fails to start, check your NVIDIA driver and free video memory, or select OPUS-MT.
+
+The OPUS-MT models translate [Japanese](https://huggingface.co/Xenova/opus-mt-ja-en) and [Korean](https://huggingface.co/Xenova/opus-mt-ko-en) into English. Russian output uses the [English → Russian](https://huggingface.co/Xenova/opus-mt-en-ru) model. This extra step can lose context, especially in names or longer dialogue. Captions appear as they are translated. A full page can take tens of seconds on CPU. You can scroll while it translates.
 
 ## Storage and privacy
 
-[PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) run on a background thread. Screenshots stay in memory. RustTranslate remembers up to six recognition results and 1,024 translations across both modes. Each cache evicts its oldest entry when full. Both caches disappear on exit.
+[PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) run on a background thread. Screenshots stay in memory. RustTranslate remembers up to six recognition results and 1,024 translations across all three engines. Each cache evicts its oldest entry when full. Both caches disappear on exit.
 
-Idle translation models unload after a minute. Downloaded files remain in `%LOCALAPPDATA%\RustTranslate\models` (about 225 MB for Japanese → Russian or 340 MB for all pairs). To free the disk space, close the app and remove the language pack folders you no longer need.
+Idle translation models unload after a minute. Downloaded files remain in `%LOCALAPPDATA%\RustTranslate\models` (about 225 MB for Japanese → Russian or 340 MB for all OPUS-MT pairs, plus about 3.9 GB for Qwen3 and CUDA). To free the disk space, close the app and remove the language pack folders you no longer need.
 
 If Windows keeps another window in front after selection, click the reader to start. RustTranslate stops capturing when you minimize the reader or switch to another window.
 

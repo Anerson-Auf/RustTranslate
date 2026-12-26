@@ -33,7 +33,11 @@ cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::
 
 ### Локальные модели и выбор области
 
-Тест `local::tests::install_models` загружает недостающие файлы для трёх языковых пар в каталог приложения (до 340 МБ). После этого `local::tests::offline` проверяет перевод на CPU без сети. В приложении те же файлы можно загрузить из настроек отдельно для каждой пары.
+Тест `local::tests::install_models` загружает недостающие файлы OPUS-MT для трёх языковых пар в каталог приложения (до 340 МБ). После этого `local::tests::offline` проверяет перевод на CPU без сети. В приложении те же файлы можно загрузить из настроек отдельно для каждой пары.
+
+Для тестов на NVIDIA скачайте Qwen3 в настройках. Установщик Windows не содержит саму модель. Тест `checks::direct_page` использует тот же кадр `wave.bgra`, что и `checks::offline_page`. Сравните первый перевод и повтор из кэша. Тест `translate::tests::measure_qwen` загружает модель один раз, перед вторым проходом очищает переводы и повторяет OCR. Не складывайте время распознавания и запуска CUDA в обычном режиме чтения — эти операции идут одновременно.
+
+Тест `local::tests::verify_cuda_files` ожидает исходные архивы [llama.cpp b13722](https://github.com/ggml-org/llama.cpp/releases/tag/b13722) в `MANGA_PAGES`. Сохраните `llama-b13722-bin-win-cuda-12.4-x64.zip` как `cuda.zip`, а `cudart-llama-bin-win-cuda-12.4-x64.zip` как `cudart.zip`. Тест сверяет контрольную сумму модели и распакованных файлов во временной папке.
 
 Для проверки коротких японских реплик положите в `MANGA_PAGES` файлы BGRA без заголовка. `checks::short_dialogue` использует `short.bgra` (1166 × 795), `checks::wave_dialogue` — `wave.bgra` (1109 × 799). Тест `checks::offline_page` дважды переводит второй кадр локально и сохраняет `offline1.bmp` и `offline2.bmp`.
 
