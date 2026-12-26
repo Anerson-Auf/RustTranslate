@@ -41,6 +41,10 @@ cargo test --locked --release -p rusttranslate --bin rusttranslate -j 2 checks::
 
 Для проверки коротких японских реплик положите в `MANGA_PAGES` файлы BGRA без заголовка. `checks::short_dialogue` использует `short.bgra` (1166 × 795), `checks::wave_dialogue` — `wave.bgra` (1109 × 799). Тест `checks::offline_page` дважды переводит второй кадр локально и сохраняет `offline1.bmp` и `offline2.bmp`.
 
+Тест `checks::reading_speed` измеряет распознавание четырёх файлов в порядке `wave.bgra`, `short.bgra`, `1.bgra`, `2.bgra`. Для сравнения версий повторите в обратном порядке запуска сборок. Сравните время каждого кадра и распознанные строки. Этот тест не запускает переводчик.
+
+`checks::artwork` рисует тестовые подписи на обложке в `colorClean.bmp`. Тест `checks::direct_page` сохраняет перевод в трёх вариантах оформления — `Overlay.bmp`, `Native.bmp` и `Clean.bmp`. Для отдельного каталога моделей задайте переменную `RUSTTRANSLATE_MODELS` с абсолютным путём.
+
 Тест `checks::reselect_after_minimize` создаёт временное окно читалки и проверяет повторное выделение и возврат фокуса. Он меняет активное окно. Запускайте его отдельно на свободном рабочем столе.
 
 ## Выпуск Windows x64

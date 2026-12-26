@@ -25,6 +25,8 @@
 | --- | --- |
 | Select or replace the reading area | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> |
 | Pause or resume | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Z</kbd> |
+| Scan the same page again | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>R</kbd> |
+| Start a new chapter | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd> |
 | Stop and restore the panel | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
 | Cancel selection | <kbd>Esc</kbd> or right-click |
 
@@ -33,6 +35,18 @@
 **System** follows the Windows display language. Russian Windows starts in Russian. All other languages default to English. In **Settings**, choose the app language and translation language independently. Choosing an English source while translating into English switches the output to Russian. Preferences are saved in `%LOCALAPPDATA%\RustTranslate\settings.json`.
 
 <p align="center"><img src="docs/settings.png" width="462" alt="App language and translation language settings"></p>
+
+## Lettering
+
+Open **Settings → Reading** to preview Segoe UI, Comic Sans MS or Georgia. Choose how the text sits on the page.
+
+| Mode | What you see |
+| --- | --- |
+| **Overlay** | High-contrast captions on solid backgrounds. This is the default. |
+| **Native** | Lines follow the bubble outline. Longer dialogue gets a wider caption to keep words together. |
+| **Clean** | Nearby pixels fill in the original strokes. An outline keeps the translation legible. Detailed artwork can show traces of the original. |
+
+<p align="center"><img src="docs/reading.png" width="462" alt="Reading settings with a live font preview"></p>
 
 ## Translation engines
 
@@ -46,21 +60,27 @@ Choose the source language on the main screen. Open **Settings → Translation e
 
 Both local modes work offline after download, with no daily quota. They never send dialogue to MyMemory. You can switch engines without changing your source or target language.
 
-[Qwen3 4B Instruct](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) translates up to four bubbles at a time with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13722). The app verifies the downloads and includes the CUDA 12.4 runtime. The model loads on first use. Later pages reuse the model. The helper listens only on 127.0.0.1 with a temporary access key. If CUDA fails to start, check your NVIDIA driver and free video memory, or select OPUS-MT.
+[Qwen3 4B Instruct](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) translates up to four bubbles at a time with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13722). The app verifies the downloads and includes the CUDA 12.4 runtime. Loading starts when you select an area. A slow disk can delay the first page. Turning pages keeps the model loading and drops outdated translations. The helper listens only on 127.0.0.1 with a temporary access key. If CUDA fails to start, check your NVIDIA driver and free video memory, or select OPUS-MT.
 
 The OPUS-MT models translate [Japanese](https://huggingface.co/Xenova/opus-mt-ja-en) and [Korean](https://huggingface.co/Xenova/opus-mt-ko-en) into English. Russian output uses the [English → Russian](https://huggingface.co/Xenova/opus-mt-en-ru) model. This extra step can lose context, especially in names or longer dialogue. Captions appear as they are translated. A full page can take tens of seconds on CPU. You can scroll while it translates.
 
+## Chapter memory
+
+As you read, RustTranslate remembers up to 4,096 distinct translations, with a 4 MiB limit on text and search terms. Qwen3 uses recent dialogue and matching names or terms from earlier pages. Each request can include up to seven earlier lines alongside the current page. OPUS-MT and MyMemory reuse exact matches for the same engine and language pair. Chapter history stays on your device.
+
+Press **Ctrl + Alt + N** on the first page of a new chapter to clear the previous dialogue. Stop and exit also clear it. Pausing keeps it.
+
 ## Storage and privacy
 
-[PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) run on a background thread. Screenshots stay in memory. RustTranslate remembers up to six recognition results and 1,024 translations across all three engines. Each cache evicts its oldest entry when full. Both caches disappear on exit.
+[PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) and [Tesseract](https://github.com/tesseract-ocr/tesseract) can work in parallel. Screenshots stay in memory. The app caches recognition results for six pages and 192 text crops, plus 1,024 recent translations. The oldest entries expire first. All caches disappear on exit.
 
-Idle translation models unload after a minute. Downloaded files remain in `%LOCALAPPDATA%\RustTranslate\models` (about 225 MB for Japanese → Russian or 340 MB for all OPUS-MT pairs, plus about 3.9 GB for Qwen3 and CUDA). To free the disk space, close the app and remove the language pack folders you no longer need.
+Idle translation models unload after a minute. Set `RUSTTRANSLATE_MODELS` to an absolute folder path to choose a drive. Otherwise the app uses `D:\RustTranslate\models` if that folder exists, falling back to `%LOCALAPPDATA%\RustTranslate\models`. Changing the path leaves existing files in place. Allow disk space for the packs (about 225 MB for Japanese → Russian or 340 MB for all OPUS-MT pairs, plus about 3.9 GB for Qwen3 and CUDA). To free the disk space, close the app and remove the language pack folders you no longer need.
 
 If Windows keeps another window in front after selection, click the reader to start. RustTranslate stops capturing when you minimize the reader or switch to another window.
 
 <strong>Pause before switching browser tabs.</strong> The selection follows a window and fixed screen coordinates. A different tab can occupy the same window. Keep private messages and the address bar outside the selection. If you move the reader, select the area again.
 
-Switching away or covering the selection with another window hides the translation. When you return, RustTranslate waits for the page to settle and checks it again before showing captions. If OCR or the connection fails, pause and resume to retry. A daily limit message means you need to wait for the service quota to reset.
+Switching away or covering the selection with another window hides the translation. When you return, RustTranslate waits for the page to settle and checks it again before showing captions. A blank scan gets one automatic retry. Press **Ctrl + Alt + R** for a fresh, full-resolution scan without turning the page. A daily limit message means you need to wait for the service quota to reset.
 
 ## Small bubbles and illustrated pages
 
