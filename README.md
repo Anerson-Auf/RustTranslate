@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Read manga in your own reader, in English or Russian.</strong><br>
-  Select a page once. Scroll as usual. Translations appear over the artwork when the page settles.
+  Select an area once. Translate each page automatically or with your own shortcut.
 </p>
 
 <p align="center">
@@ -17,15 +17,22 @@
 1. Open a chapter in your browser or reader. Zoom in until individual characters are clear.
 2. Choose the **source language**. Use **Japanese ↓** for vertical columns or **Japanese →** for horizontal lines. English and Korean are also supported.
 3. Click **Select area** and drag around the page inside one window. The panel minimizes. You can scroll and click through the overlay.
-4. Press **Ctrl + Alt + Z** to compare a translation with the original. Press it again to resume.
+4. In **Auto**, wait for the page to settle. In **On key**, press your translation shortcut once per page.
+5. Press **Ctrl + Alt + Z** to compare a translation with the original. Press it again to resume.
 
 <p align="center"><img src="docs/panel.png" width="462" alt="Source language and reading controls"></p>
 
-| Action | Shortcut |
+### Choose when to translate
+
+**Auto** is the default. Use **On key** if your reader displays menus when you move the pointer. Click **Key** on the main panel and press an available function key such as **F8**, or a combination with Ctrl or Alt. Esc cancels. F12 is reserved. The app remembers your choice.
+
+With **On key**, selecting an area only sets its bounds. Press the shortcut with the reader in front to capture one frame. A popup can hide the translation temporarily. The same translation returns when the popup closes. After scrolling, press the shortcut again to replace the old text. Pause hides it without capturing another frame.
+
+| Action | Default shortcut |
 | --- | --- |
 | Select or replace the reading area | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> |
 | Pause or resume | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Z</kbd> |
-| Scan the same page again | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>R</kbd> |
+| Translate once or retry in Auto | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>R</kbd> |
 | Start a new chapter | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd> |
 | Stop and restore the panel | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
 | Cancel selection | <kbd>Esc</kbd> or right-click |
@@ -60,7 +67,7 @@ Choose the source language on the main screen. Open **Settings → Translation e
 
 Both local modes work offline after download, with no daily quota. They never send dialogue to MyMemory. You can switch engines without changing your source or target language.
 
-[Qwen3 4B Instruct](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) translates up to four bubbles at a time with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13722). The app verifies the downloads and includes the CUDA 12.4 runtime. Loading starts when you select an area. A slow disk can delay the first page. Turning pages keeps the model loading and drops outdated translations. The helper listens only on 127.0.0.1 with a temporary access key. If CUDA fails to start, check your NVIDIA driver and free video memory, or select OPUS-MT.
+[Qwen3 4B Instruct](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) translates up to four bubbles at a time with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13722). The app verifies the downloads and includes the CUDA 12.4 runtime. Loading starts when you select an area in Auto or request a translation in On key. A slow disk can delay the first page. Turning pages keeps the model loading and drops outdated translations. The helper listens only on 127.0.0.1 with a temporary access key. If CUDA fails to start, check your NVIDIA driver and free video memory, or select OPUS-MT.
 
 The OPUS-MT models translate [Japanese](https://huggingface.co/Xenova/opus-mt-ja-en) and [Korean](https://huggingface.co/Xenova/opus-mt-ko-en) into English. Russian output uses the [English → Russian](https://huggingface.co/Xenova/opus-mt-en-ru) model. This extra step can lose context, especially in names or longer dialogue. Captions appear as they are translated. A full page can take tens of seconds on CPU. You can scroll while it translates.
 
@@ -80,7 +87,7 @@ If Windows keeps another window in front after selection, click the reader to st
 
 <strong>Pause before switching browser tabs.</strong> The selection follows a window and fixed screen coordinates. A different tab can occupy the same window. Keep private messages and the address bar outside the selection. If you move the reader, select the area again.
 
-Switching away or covering the selection with another window hides the translation. When you return, RustTranslate waits for the page to settle and checks it again before showing captions. A blank scan gets one automatic retry. Press **Ctrl + Alt + R** for a fresh, full-resolution scan without turning the page. A daily limit message means you need to wait for the service quota to reset.
+Switching away or covering the selection with another window hides the translation. In Auto, the app checks the page again before restoring the captions. A blank scan gets one automatic retry. Use your translation shortcut for a fresh scan at full detector resolution. A daily limit message means you need to wait for the service quota to reset.
 
 ## Small bubbles and illustrated pages
 
