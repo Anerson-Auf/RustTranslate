@@ -21,6 +21,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 [Files]
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Binary}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\runtime\*.dll"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "..\runtime\det.onnx"; DestDir: "{app}\runtime"; Flags: ignoreversion
