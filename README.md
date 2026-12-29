@@ -17,7 +17,7 @@
 1. Open a chapter in your browser or reader. Zoom in until individual characters are clear.
 2. Choose **Detect language** to identify the source on each page. To correct a guess, select **English**, **Japanese ↓** (vertical), **Japanese →** (horizontal) or **Korean**. Your selection stays in place. In **On key**, press the shortcut again after switching.
 3. Click **Select area** and drag around the page inside one window. The panel minimizes. You can scroll and click through the overlay.
-4. In **Auto**, wait for the page to settle. In **On key**, press your translation shortcut once per page.
+4. In **Auto**, wait for the page to settle. If another bubble fills in later, the app checks it again once the text stops changing. In **On key**, press your translation shortcut once per page.
 5. Press **Ctrl + Alt + Z** to compare a translation with the original. Press it again to resume.
 
 <p align="center"><img src="docs/panel.png" width="462" alt="Source language and reading controls"></p>

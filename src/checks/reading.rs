@@ -101,6 +101,88 @@ const WHITE: [u8; 4] = [255; 4];
 const BLACK: [u8; 4] = [0; 4];
 
 #[test]
+fn auto_reads_a_small_new_line_outside_existing_dialogue() {
+    let mut r = Reader::new();
+    let area = &mut r.app.reading.as_mut().unwrap().area;
+    (area.w, area.h) = (768, 640);
+    let mut pixels = WHITE.repeat(768 * 640);
+    for row in pixels.chunks_exact_mut(768 * 4).skip(92).take(40) {
+        row[80 * 4..160 * 4].fill(0);
+    }
+    let tick = |r: &mut Reader, data: &[u8]| {
+        r.app
+            .advance(
+                |_| true,
+                |_| {
+                    let thumb: Vec<_> = data
+                        .chunks_exact(768 * 4)
+                        .step_by(4)
+                        .flat_map(|row| row.chunks_exact(4).step_by(4).flatten().copied())
+                        .collect();
+                    Some(Frame::from_pixels(192, 160, &thumb, false).gray)
+                },
+                |_, ocr| Some(Snapshot::from_pixels(768, 640, data, ocr)),
+            )
+            .unwrap()
+    };
+    for _ in 0..3 {
+        tick(&mut r, &pixels);
+    }
+    let first = r.jobs.try_recv().unwrap().unwrap().id;
+    r.caption(first, "Первая");
+    assert_eq!(tick(&mut r, &pixels), Display::Repaint);
+
+    for value in 0..8 {
+        pixels[0] = value;
+        pixels[16 * 4] = value;
+        assert_eq!(tick(&mut r, &pixels), Display::Idle);
+    }
+    pixels[0] = 255;
+    pixels[16 * 4] = 255;
+    assert!(r.jobs.try_recv().is_err());
+
+    // A 48 x 32 "HI" below the previous line.
+    for y in 0..32 {
+        for x in 0..48 {
+            if x < 5
+                || (17..22).contains(&x)
+                || (x < 22 && (13..18).contains(&y))
+                || (35..40).contains(&x)
+                || (x >= 27 && !(5..27).contains(&y))
+            {
+                let offset = ((96 + y) * 768 + 96 + x) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&WHITE);
+            }
+        }
+    }
+    for _ in 0..12 {
+        tick(&mut r, &pixels);
+    }
+    let next = r
+        .jobs
+        .try_recv()
+        .expect("new text should trigger OCR")
+        .unwrap();
+    assert!(next.id > first);
+    let bubble = &next.frame.bubbles()[0];
+    assert_eq!((bubble.ink.w, bubble.ink.h), (48, 32));
+    let engine = Engine::new(Language::English).unwrap();
+    assert_eq!(
+        engine
+            .recognize(&next.frame.crop(bubble))
+            .unwrap()
+            .as_deref(),
+        Some("HI")
+    );
+    r.caption(first, "Запоздалая");
+    r.caption(next.id, "Привет");
+    tick(&mut r, &pixels);
+    assert!(view(
+        |v| v.captions.len() == 1 && v.captions[0].text == "Привет"
+    ));
+}
+
+#[test]
 fn shortcut_reads_once_and_keeps_results_through_popups_and_page_changes() {
     let mut r = Reader::new();
     edit(|v| v.settings.manual = true);

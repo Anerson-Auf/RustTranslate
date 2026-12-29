@@ -6,6 +6,7 @@ pub struct Stamp {
     w: usize,
     h: usize,
     tiles: Vec<u64>,
+    minor: Vec<(usize, u64)>,
 }
 
 impl Stamp {
@@ -21,22 +22,27 @@ impl Stamp {
                 tiles.push(hash.finish());
             }
         }
-        Self { w, h, tiles }
+        Self {
+            w,
+            h,
+            tiles,
+            minor: Vec::new(),
+        }
     }
 
-    pub fn matches(&self, other: &Self, mut protected: impl Iterator<Item = Area>) -> bool {
+    pub fn matches(&mut self, other: &Self, mut protected: impl Iterator<Item = Area>) -> bool {
         if self.w != other.w || self.h != other.h {
             return false;
         }
         let cols = self.w.div_ceil(TILE);
         let mut changed = None::<Area>;
-        let mut count = 0;
+        let mut delta = Vec::new();
         for (i, (a, b)) in self.tiles.iter().zip(&other.tiles).enumerate() {
             if a == b {
                 continue;
             }
-            count += 1;
-            if count > 24 || count * 100 > self.tiles.len() {
+            delta.push((i, *b));
+            if delta.len() > 24 || delta.len() * 100 > self.tiles.len() {
                 return false;
             }
             let tile = Area {
@@ -51,16 +57,22 @@ impl Stamp {
             }
             changed = Some(area);
         }
-        changed.is_none_or(|area| !protected.any(|a| area.overlaps(a)))
+        if changed.is_some_and(|area| protected.any(|a| area.overlaps(a))) {
+            return false;
+        }
+        // A small animation may settle into new lettering outside the old ink.
+        let settled = delta.len() > 1 && delta == self.minor;
+        self.minor = delta;
+        !settled
     }
 }
 
 #[test]
 fn small_animation_is_tolerated_only_outside_dialogue() {
     let mut px = vec![0u8; 512 * 256 * 4];
-    let page = Stamp::new(512, 256, &px);
+    let mut page = Stamp::new(512, 256, &px);
     px[0] = 1;
-    let animation = Stamp::new(512, 256, &px);
+    let mut animation = Stamp::new(512, 256, &px);
     let text = Area {
         x: 160,
         y: 95,

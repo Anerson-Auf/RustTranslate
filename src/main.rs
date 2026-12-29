@@ -789,7 +789,7 @@ impl App {
                 snapshot(read.area, submitting)?
             };
             if !visible(read)
-                || read.submitted.as_ref().is_some_and(|stamp| {
+                || read.submitted.as_mut().is_some_and(|stamp| {
                     !view(|v| {
                         let ink = v
                             .captions
