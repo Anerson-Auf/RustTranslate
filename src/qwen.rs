@@ -215,8 +215,8 @@ impl Runner {
                     Err(e) if e.is::<InvalidLine>() => emit(lines[i], None),
                     Err(e) => {
                         return Err(e.context(tr(
-                            "Qwen3 stopped. Pause and resume to retry",
-                            "Сбой Qwen3. Поставьте на паузу и продолжите",
+                            "Qwen3 stopped. Retry with your translation shortcut",
+                            "Сбой Qwen3. Нажмите клавишу перевода ещё раз",
                         )));
                     }
                 }

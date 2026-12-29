@@ -219,6 +219,31 @@ fn shortcut_reads_once_and_keeps_results_through_popups_and_page_changes() {
 }
 
 #[test]
+fn manual_retry_after_failure_needs_a_key_even_after_pause() {
+    let mut r = Reader::new();
+    edit(|v| v.settings.manual = true);
+    r.app.request_reread();
+    assert_eq!(r.tick(WHITE), Display::Show);
+    let first = r.jobs.try_recv().unwrap().unwrap().id;
+    r.replies
+        .send((first, Progress::Done(Err(anyhow::anyhow!("failed")))))
+        .unwrap();
+    assert_eq!(r.no_capture(true), Display::Repaint);
+    r.app.toggle_pause();
+    assert_eq!(r.no_capture(true), Display::Idle);
+    r.app.toggle_pause();
+    assert_eq!(r.no_capture(true), Display::Show);
+    assert!(r.jobs.try_recv().is_err());
+    r.app.request_reread();
+    assert_eq!(r.tick(BLACK), Display::Show);
+    let retry = r.jobs.try_recv().unwrap().unwrap();
+    assert!(retry.id > first && retry.frame.gray[0] == 0);
+    r.caption(retry.id, "Готово");
+    assert_eq!(r.no_capture(true), Display::Repaint);
+    assert!(view(|v| v.note.is_empty() && v.captions[0].text == "Готово"));
+}
+
+#[test]
 fn busy_worker_preserves_the_requested_snapshot_and_empty_result_waits_for_a_key() {
     let mut r = Reader::new();
     edit(|v| v.settings.manual = true);

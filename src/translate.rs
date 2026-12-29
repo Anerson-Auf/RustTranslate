@@ -172,8 +172,8 @@ impl Worker {
                         let _ = errors.send((
                             job.id,
                             Progress::Done(Err(e.context(tr(
-                                "OCR failed. Pause and resume to retry",
-                                "Сбой OCR. Поставьте на паузу и продолжите",
+                                "OCR failed. Retry with your translation shortcut",
+                                "Сбой OCR. Нажмите клавишу перевода ещё раз",
                             )))),
                         ));
                     }
@@ -925,7 +925,13 @@ mod tests {
         let failed = submit(Vec::new());
         let (id, event) = next();
         assert_eq!(failed, id);
-        assert!(matches!(event, Progress::Done(Err(_))));
+        let Progress::Done(Err(error)) = event else {
+            panic!("expected an OCR error");
+        };
+        assert!(
+            error.to_string().contains(tr("shortcut", "клавиш")),
+            "{error}"
+        );
         let new = submit(include_bytes!("../tests/fixtures/en.gray").to_vec());
         let (id, event) = next();
         assert_eq!(id, new);
