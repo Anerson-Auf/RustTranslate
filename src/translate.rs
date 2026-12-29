@@ -607,18 +607,16 @@ fn parse(body: &[u8]) -> Result<String> {
     let data: Value = serde_json::from_slice(body)
         .context(tr("Invalid MyMemory response", "Неверный ответ MyMemory"))?;
     let status = &data["responseStatus"];
-    if data["quotaFinished"] == true || status == 429 || status == "429" {
+    let status = status.as_u64().or_else(|| status.as_str()?.parse().ok());
+    if data["quotaFinished"] == true || status == Some(429) {
         bail!(tr(
             "Daily limit reached. Try again tomorrow",
             "Лимит MyMemory исчерпан. Попробуйте завтра"
         ))
     }
+    ensure!(!matches!(status, Some(400 | 413 | 422)), InvalidLine);
     ensure!(
-        !matches!(status.as_u64(), Some(400 | 413 | 422)),
-        InvalidLine
-    );
-    ensure!(
-        status == 200,
+        status == Some(200),
         tr(
             "MyMemory could not translate this line",
             "MyMemory не смог перевести реплику"
@@ -758,6 +756,25 @@ mod tests {
     }
 
     #[test]
+    fn string_statuses_preserve_line_recovery_and_cache_only_successes() {
+        let mut replies = [
+            r#"{"responseStatus":"413"}"#,
+            r#"{"responseStatus":"400"}"#,
+            r#"{"responseStatus":"200","responseData":{"translatedText":"Дальше"}}"#,
+        ]
+        .into_iter();
+        let mut t = stub(3, move |_| (200, replies.next().unwrap().into()));
+        let mut lines = Vec::new();
+        let result = t.translate(&page(&["一番", "二番"]), || true, |c| lines.push(c.text));
+        assert_eq!(lines, ["Дальше"]);
+        assert!(result.unwrap_err().is::<InvalidLine>());
+        assert_eq!(t.cache.len(), 1);
+        t.translate(&page(&["二番"]), || true, |c| lines.push(c.text))
+            .unwrap();
+        assert_eq!(lines, ["Дальше", "Дальше"]);
+    }
+
+    #[test]
     fn caches_by_language_pair_and_reuses_text_at_new_positions() {
         let (send, requests) = mpsc::channel();
         let mut replies = [ok("⟦1⟧ Раз\n⟦2⟧ Два"), ok("One"), ok("하나")].into_iter();
@@ -839,6 +856,8 @@ mod tests {
             (429, String::new()),
             (503, String::new()),
             (200, r#"{"responseStatus":429}"#.into()),
+            (200, r#"{"responseStatus":"429"}"#.into()),
+            (200, r#"{"responseStatus":"503"}"#.into()),
             (200, r#"{"quotaFinished":true}"#.into()),
             (200, "bad JSON".into()),
         ] {

@@ -69,6 +69,8 @@ Choose the source language on the main screen. Open **Settings → Translation e
 | **Qwen3 4B** | Direct translation on an NVIDIA GPU. Allow at least 4 GB of free video memory. Select **Download Qwen3** once (3.28 GB). |
 | **MyMemory** | Sends recognized text and the language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php). The anonymous [usage limit](https://mymemory.translated.net/doc/usagelimits.php) is 5,000 characters a day. Common short Japanese replies can be translated locally. |
 
+If MyMemory rejects a batch because of a line or its length, the app requests the lines separately. A quota or service error stops further requests for the page. Cached translations and local replies remain available.
+
 Both local modes work offline after download, with no daily quota. They never send dialogue to MyMemory. You can switch engines without changing your source or target language.
 
 [Qwen3 4B Instruct](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) translates up to four bubbles at a time with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13722). The app verifies the downloads and includes the CUDA 12.4 runtime. Loading starts when you select an area in Auto or request a translation in On key. A slow disk can delay the first page. Turning pages keeps the model loading and drops outdated translations. The helper listens only on 127.0.0.1 with a temporary access key. If CUDA fails to start, check your NVIDIA driver and free video memory, or select OPUS-MT.
