@@ -48,9 +48,17 @@ impl Language {
         if text.len() > 500 {
             return false;
         }
-        if self.code() == "ja" && text != "え" && text.trim_end_matches(REPLY_PUNCTUATION) == "え"
-        {
-            return true;
+        if self.code() == "ja" {
+            let stem = text.trim_end_matches(REPLY_PUNCTUATION);
+            // Wave dashes are outside the kana range. Keep the dictionary's one-kana replies.
+            if (stem == "え" && stem != text)
+                || matches!(
+                    stem,
+                    "え〜" | "エ〜" | "え～" | "あ〜" | "ア〜" | "お〜" | "オ〜"
+                )
+            {
+                return true;
+            }
         }
         let letters = text.chars().filter(|&c| self.accepts(c)).count();
         letters >= 2 && letters * chars_per_letter >= text.chars().count()

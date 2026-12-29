@@ -479,6 +479,23 @@ fn punctuated_short_reply_can_reach_the_local_dictionary() {
 }
 
 #[test]
+fn elongated_replies_survive_both_ocr_filters() {
+    for text in ["え〜？", "エ〜", "え～", "あ〜", "ア〜", "お〜", "オ〜"] {
+        for lang in [Language::Japanese, Language::Vertical] {
+            assert!(
+                crate::translate::short_reply(lang, crate::locale::Target::Russian, text).is_some()
+            );
+            assert!(valid(lang, text), "scene OCR discarded {text}");
+            assert!(lang.valid_text(text, 4), "Tesseract discarded {text}");
+        }
+    }
+    for noise in ["〜", "あ", "えA〜", "か〜", "あ〜a"] {
+        assert!(!valid(Language::Japanese, noise));
+    }
+    assert!(!valid(Language::English, "え〜"));
+}
+
+#[test]
 fn remembers_six_complete_scans_by_frame_and_source() {
     let mut scanner = Scanner::default();
     let mut job = Job {
